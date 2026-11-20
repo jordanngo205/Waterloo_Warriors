@@ -24,6 +24,8 @@ from config import DEFAULT_SEASON  # noqa: E402
 
 SEASON = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_SEASON
 D = json.loads((ROOT / 'data' / SEASON / 'athletics.json').read_text())
+_shots_file = ROOT / 'data' / SEASON / 'shots.json'           # Synergy (src/scrape_shots.py); optional
+SHOTS = json.loads(_shots_file.read_text())['shots'] if _shots_file.exists() else []
 OUT = ROOT / 'docs' / 'tracker' / 'index.html'
 TODAY = dt.date.today()
 
@@ -107,6 +109,12 @@ def main():
             st = {'cls': 'good', 'text': 'Played today' if days == 0 else f'Played {days}d ago', 'rank': 0}
         else:
             st = {'cls': 'warn', 'text': f'Missed last {missed} game' + ('s' if missed > 1 else ''), 'rank': 1}
+        # shot locations per split, matched to this player by jersey number and to splits by game date
+        mine = [x for x in SHOTS if x['no'] == r['jersey']]
+        split_dates = {k: {g['d'] for g in games if (g['s'] in ('oua', 'nc') if k == 'all' else g['s'] == k)}
+                       for k in ('all', 'oua', 'exh')}
+        base['shots'] = {k: [[x['x'], x['y'], x['made']] for x in mine if x['date'] in ds]
+                         for k, ds in split_dates.items()}
         players.append({**base, 'covered': True, 'seasons': seasons, 'games': games,
                         'last_game': games[0]['d'], 'days_since': days, 'status': st})
 

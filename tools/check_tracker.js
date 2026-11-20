@@ -26,6 +26,19 @@ try{
  P.forEach(function(p){ openPlayer(p); F(document.getElementById('dlg').open, p.name+' dialog not open');
    (p.seasons||[]).forEach(function(s){ openPlayer(p,s.key); var rows=document.querySelectorAll('#glog tr').length, n=gamesFor(p,s).length;
      F(rows===Math.min(n,10), p.name+' '+s.key+' log rows '+rows+' vs '+n); }); closePlayer(); });
+ // 5b. shot charts: present for anyone with attempts, close to box-score FGA, every shot on the half court
+ P.forEach(function(p){ if(!p.covered) return;
+   (p.seasons||[]).forEach(function(s){
+     var fga=gamesFor(p,s).reduce(function(a,g){return a+g.fga;},0), sh=(p.shots||{})[s.key]||[];
+     if(fga>=5) F(sh.length>0, p.name+' '+s.key+' has '+fga+' FGA but no shot chart');
+     F(sh.length<=fga+3, p.name+' '+s.key+' charted '+sh.length+' > FGA '+fga);
+     sh.forEach(function(x){ F(x[0]>=-1&&x[0]<=51&&x[1]>=-6&&x[1]<=47, p.name+' shot off court '+x); });
+   });
+   var c=document.querySelector('.card[data-slug="'+p.slug+'"]'); var has=(p.shots.all||[]).length>0;
+   F(!has || c.querySelector('.mini svg path.hex'), p.name+' card missing shot chart');
+ });
+ var pp=P.find(function(p){return (p.shots.all||[]).length>20;}); openPlayer(pp);
+ F(document.querySelectorAll('#dlg path.hex').length>3, 'dialog shot chart missing'); closePlayer();
  // 6. ring view
  setView('ring'); F(document.querySelectorAll('#stage .ri').length===P.length,'ring items'); setView('grid');
  // 7. no leftover SWNT wording

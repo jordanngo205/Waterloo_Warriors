@@ -381,7 +381,7 @@ function card(p) {
           <div><b>${fmt(s.ts)}</b><span>TS%</span></div>
         </div>
         ${lastLine(p)}
-        <div class="mini bars">${barsSVG(gamesFor(p, s).slice(0, 12), s.ppg, true)}</div>
+        ${shots.length ? `<div class="mini">${courtSVG(shots, { r: 1.7, maxY: 27 })}</div>` : `<div class="mini bars">${barsSVG(gamesFor(p, s).slice(0, 12), s.ppg, true)}</div>`}
 `
       : `<div class="nodata">${esc(p.note || "No games yet this season.")}</div>`}
     </div>
@@ -555,7 +555,7 @@ function openPlayer(p, skey) {
     const last5 = sg.slice(0, 5);
     const posName = { G: "Guard", F: "Forward", C: "Center" }[p.pos] || p.pos;
     const kick = `${p.jersey ? "#" + esc(p.jersey) + " · " : ""}${esc(posName)}`;
-    dlg.innerHTML = head(`Waterloo Warriors${p.year ? " · Year " + esc(p.year) : ""}${p.hometown ? " · " + esc(p.hometown) : ""} · last game ${dfmtY(p.last_game)}<br><span style="opacity:.75">Source: official box scores, athletics.uwaterloo.ca</span>`, kick) + `
+    dlg.innerHTML = head(`Waterloo Warriors${p.year ? " · Year " + esc(p.year) : ""}${p.hometown ? " · " + esc(p.hometown) : ""} · last game ${dfmtY(p.last_game)}<br><span style="opacity:.75">Source: official box scores, athletics.uwaterloo.ca${shots.length ? "; shot locations, Synergy" : ""}</span>`, kick) + `
     <div class="dbody">
       <section>
         <h3>Season averages</h3>
@@ -570,7 +570,7 @@ function openPlayer(p, skey) {
         ${shots.length ? `<section>
           <h3>Shot chart · ${esc(s.title)}</h3>
           ${shots.length ? courtSVG(shots, { r: 1.25, maxY: 30, interactive: true }) : `<p class="note">No shot locations recorded for this season.</p>`}
-          ${shots.length ? `<div class="legend"><span>${shots.length} FGA charted. Bigger hex = more attempts.</span>
+          ${shots.length ? `<div class="legend"><span>${shots.length} of ${sg.reduce((a, g) => a + g.fga, 0)} FGA charted (Synergy). Bigger hex = more attempts.</span>
             <span class="sw">FG% vs average&nbsp;${FG_STEPS.map(([a, b, v]) => `<i style="background:var(${v})"></i>`).join("")}</span><span>15+ below → 15+ above</span></div>` : ""}
         </section>` : ""}
         <section>

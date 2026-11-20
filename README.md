@@ -27,12 +27,23 @@ box scores on athletics.uwaterloo.ca (every game; Synergy only gives this accoun
 
 ```bash
 python3 src/scrape_athletics.py      # roster, photos, every box score (3-6 s between requests, cached)
+python3 src/scrape_shots.py          # Synergy shot locations (optional; cards fall back to points charts)
 python3 src/build_tracker.py         # -> docs/tracker/index.html
 ./tools/check_dashboard.sh tracker   # every card checked against its own game log
 ```
 
 The scraper checks each box score adds up, and that season totals match the official stats page in all
 17 columns. Exhibitions are left out of season averages the same way the official page does it.
+
+## Weekly refresh (automatic)
+
+`weekly.sh` runs every Monday at 7:00 via launchd (`~/Library/LaunchAgents/ca.uwaterloo.warriors-weekly.plist`):
+athletics box scores -> Synergy leaderboards + shot locations -> build both pages -> audit + both check suites ->
+push `docs/` only if everything passes. Synergy is optional each week: if the session can't be renewed without an
+email 2FA code, that step is skipped (never waits), the cards still publish, and a Mac notification says so.
+Log: `logs/weekly-YYYY-MM-DD.log`. Run by hand: `./weekly.sh` (or `./weekly.sh --no-push`).
+
+Turn it off: `launchctl bootout gui/$(id -u)/ca.uwaterloo.warriors-weekly`
 
 ## Notes
 

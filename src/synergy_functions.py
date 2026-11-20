@@ -164,6 +164,11 @@ def get_access_token(session, code_verifier, code_challenge, username, password)
         try:
             code = input("Enter 2FA code: ").strip()
         except EOFError:
+            if os.environ.get("SYNERGY_NO_2FA_WAIT"):
+                # Unattended run (weekly job): nobody is there to read the email, so fail
+                # now rather than wait forever. Counts as a failed login -> 2 h block.
+                print("2FA code required and SYNERGY_NO_2FA_WAIT is set: giving up this login.")
+                return None, None, None
             import time as _time
             print(f"Waiting for 2FA code in {_code_file} ...")
             while not os.path.exists(_code_file):

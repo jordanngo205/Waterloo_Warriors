@@ -117,3 +117,4 @@ ppg = sorted(((p['overall']['offense']['pointMade'] / p['gp']), p['player']['nam
              for p in po if p['gp'] >= 3)
 print('  top PPG (3+ GP):', '; '.join(f'{n} ({tm.split()[0]}) {v:.1f} in {g}' for v, n, tm, g in ppg[-5:][::-1]))
 print(f'\n{fails} check(s) failed')
+sys.exit(1 if fails else 0)
