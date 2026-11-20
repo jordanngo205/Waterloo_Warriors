@@ -20,6 +20,20 @@ python3 tools/audit.py               # data consistency (0 failed = good)
 
 Pass a season to either script for another year, e.g. `2025-2026` (ids in `src/config.py`).
 
+## Player cards (docs/tracker/)
+
+Same design as the Canada Basketball SWNT Tracker, one card per Waterloo player, fed from the official
+box scores on athletics.uwaterloo.ca (every game; Synergy only gives this account the last 5).
+
+```bash
+python3 src/scrape_athletics.py      # roster, photos, every box score (3-6 s between requests, cached)
+python3 src/build_tracker.py         # -> docs/tracker/index.html
+./tools/check_dashboard.sh tracker   # every card checked against its own game log
+```
+
+The scraper checks each box score adds up, and that season totals match the official stats page in all
+17 columns. Exhibitions are left out of season averages the same way the official page does it.
+
 ## Notes
 
 - **Don't log in to Synergy in a browser while a scrape is running.** It ends the script's

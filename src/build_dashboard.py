@@ -131,7 +131,7 @@ body{min-height:100vh}
 .logo-text{display:flex;flex-direction:column}
 .logo-main{font-size:26px;font-weight:800;color:#fff;letter-spacing:-.5px}
 .logo-sub{font-size:13px;color:rgba(255,255,255,.6);margin-top:1px}
-.logo-badge{font-size:11px;font-weight:700;background:var(--gold);color:#000;
+.logo-badge{white-space:nowrap;font-size:11px;font-weight:700;background:var(--gold);color:#000;
   padding:3px 9px;border-radius:4px;margin-left:12px;letter-spacing:.3px;align-self:center}
 .topstats{display:flex;gap:24px;margin-left:auto}
 .topstat{text-align:center}
@@ -341,6 +341,7 @@ HTML_BODY = """
     <span class="logo-badge">{SEASON}</span>
   </div>
   <div class="topstats" id="topstats"></div>
+  <a href="tracker/" style="font:700 12px var(--font);letter-spacing:.06em;text-transform:uppercase;color:#FFD100;text-decoration:none;border:1px solid rgba(255,209,0,.55);border-radius:999px;padding:8px 14px;white-space:nowrap">Player Cards &rarr;</a>
   <div class="search-wrap">
     <input id="search-input" class="search-input" type="text" placeholder="Search team or player..."
       oninput="globalSearch(this.value)" onblur="setTimeout(function(){document.getElementById('search-dropdown').style.display='none';},180)">

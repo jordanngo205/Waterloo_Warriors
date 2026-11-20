@@ -506,6 +506,12 @@ rep("""      var anchor=x>ax?'start':'end'; var lx=x>ax?x+9:x-9;
 rep("  validT.forEach(function(t){\n    var x=xS(ppp(t.off)), y=yS(ppp(t.def)), n=net(t);",
     "  var _lbl=[];\n  validT.slice().sort(function(a,b){return (b.id===HOME_ID)-(a.id===HOME_ID);}).forEach(function(t){\n    var x=xS(ppp(t.off)), y=yS(ppp(t.def)), n=net(t);")
 
+# link to the player-card page (docs/tracker/)
+rep('  <div class="topstats" id="topstats"></div>\n',
+    '  <div class="topstats" id="topstats"></div>\n  <a href="tracker/" style="font:700 12px var(--font);letter-spacing:.06em;text-transform:uppercase;color:#FFD100;text-decoration:none;border:1px solid rgba(255,209,0,.55);border-radius:999px;padding:8px 14px;white-space:nowrap">Player Cards &rarr;</a>\n')
+
+rep(".logo-badge{font-size:11px;font-weight:700;background:var(--gold);color:#000;", ".logo-badge{white-space:nowrap;font-size:11px;font-weight:700;background:var(--gold);color:#000;")
+
 # home team: defaults + highlight
 rep("var TEAM_CONF={};", "var HOME=TEAMS.filter(function(t){return /waterloo/i.test(t.name);})[0];\nvar HOME_ID=HOME?HOME.id:'';\nvar TEAM_CONF={};")
 rep("    html+='<tr>'+\n      '<td class=\"rank-cell\">'+(i+1)+'</td>'+\n      '<td><span style=\"font-weight:700\">'",
