@@ -35,6 +35,7 @@ Things that cost time to find out, kept here so they are not rediscovered:
   none of them are used.
 """
 import json
+import random
 import sys
 import time
 from datetime import datetime, timezone
@@ -50,6 +51,17 @@ from config import (BASE, LEAGUE_ID, COMP_KEY, CONFERENCE_ID, CONFERENCE_ABBR,  
 from paths import DATA  # noqa: E402
 
 PAGE = 500
+
+# Pacing. Every request waits 3-6 s first (varied, so calls don't land on a
+# fixed beat), and a failed request backs off 30 / 60 / 120 s. A full scrape
+# is ~130 requests, so ~10 minutes -- slow on purpose, to stay gentle on
+# Synergy and well clear of anything that could lock the account.
+MIN_PAUSE, MAX_PAUSE = 3.0, 6.0
+BACKOFF = (30, 60, 120)
+
+
+def pause():
+    time.sleep(random.uniform(MIN_PAUSE, MAX_PAUSE))
 
 # leaderboard reportType
 PLAYER_OFF, PLAYER_DEF, TEAM_OFF, TEAM_DEF = 0, 1, 2, 3
@@ -76,7 +88,8 @@ class Client:
         self.H = synergy_auth.headers()
 
     def _req(self, method, path, **kw):
-        for attempt in range(3):
+        for attempt in range(len(BACKOFF)):
+            pause()
             # headers() is a file read while the token is fresh; it renews ahead
             # of expiry so a long scrape does not die mid-way.
             self.H.update(synergy_auth.headers())
@@ -98,7 +111,7 @@ class Client:
                 self.H.update(synergy_auth.on_401())
                 continue
             print(f'   {path} -> {r.status_code}, retrying', flush=True)
-            time.sleep(3 * (attempt + 1))
+            time.sleep(BACKOFF[attempt])
         sys.exit(f'{method} {path} kept failing; last status {r.status_code}: {r.text[:200]}')
 
     def games(self, season_id):
@@ -127,7 +140,6 @@ class Client:
             if len(b) < PAGE:
                 return out
             skip += PAGE
-            time.sleep(0.2)
 
 
 def usports_teams(games):
@@ -193,7 +205,6 @@ def main():
                 else:
                     T[tid]['play_types'][side][name] = d
             print(f'  team   {side:<8} {name:<20} {len(by):>3} of {len(recs)} records', flush=True)
-            time.sleep(0.2)
 
     for side, rt in (('offense', PLAYER_OFF), ('defense', PLAYER_DEF)):
         for name, pt in slices:
@@ -220,7 +231,6 @@ def main():
                 else:
                     P[pid]['play_types'][side][name] = d
             print(f'  player {side:<8} {name:<20} {len(by):>4} of {len(recs)} records', flush=True)
-            time.sleep(0.2)
 
     for tid, t in T.items():
         t['team']['gp'] = (t['overall'].get('offense') or {}).get('gp', 0)
