@@ -886,6 +886,14 @@ def render(R):
     qual = [p for p in AB['players'] if p['qualified']]
     if qual:
         names = [a[0] for a in archetypes.ARCHETYPES]
+        GRP = {'G': 'Guards', 'GF': 'Guards &amp; forwards', 'F': 'Forwards'}
+        runs = []
+        for a_ in archetypes.ARCHETYPES:
+            if runs and runs[-1][0] == a_[1]:
+                runs[-1][1] += 1
+            else:
+                runs.append([a_[1], 1])
+        grp_hdr = ''.join(f'<th colspan="{n}" class="wr-agrp-{k}">{GRP[k]}</th>' for k, n in runs)
         # grey for low fits, then light yellow up to dark yellow; same steps as the legend
         shade = lambda v: 'wr-s0' if v < 30 else 'wr-s1' if v < 45 else 'wr-s2' if v < 60 else 'wr-s3' if v < 75 else 'wr-s4' if v < 90 else 'wr-s5'
         hdr = ''.join(f'<th class="wr-ac" title="{e(n)}">{e(n).replace("-", "&#8209;")}{"&dagger;" if n in archetypes.LOW_CONFIDENCE else ""}</th>' for n in names)
@@ -948,7 +956,7 @@ def render(R):
           <div class="card"><div class="card-body">
             <div class="wr-lead">Each role is a short list of rules; a player's fit is the share of them she meets, with partial credit
             when she's close. <b>Click any number</b> to see the rules behind it.</div>
-            <div style="overflow-x:auto"><table class="wr-arch" id="wr-arch"><thead><tr><th class="wr-aname">Player</th><th>Role</th>{hdr}</tr></thead>
+            <div style="overflow-x:auto"><table class="wr-arch" id="wr-arch"><thead><tr class="wr-agrp"><th class="wr-aname"></th><th class="wr-arolecol"></th>{grp_hdr}</tr><tr><th class="wr-aname">Player</th><th class="wr-arolecol">Role</th>{hdr}</tr></thead>
             <tbody>{"".join(rows_h)}</tbody></table></div>
             <div class="wr-heat-legend">Fit <i class="wr-s0"></i><i class="wr-s1"></i><i class="wr-s2"></i><i class="wr-s3"></i><i class="wr-s4"></i><i class="wr-s5"></i>
               <span class="wr-muted">&nbsp;0 &rarr; 100 &middot; outlined = her highest &middot; labels: 75+ strong, 60+ fit, 50+ partial &middot; &middot; = position not eligible</span></div>
@@ -1123,6 +1131,19 @@ td .wr-good:only-child,td .wr-bad:only-child{font-size:inherit}
 .wr-vk{font-size:11px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:var(--text2)}
 .wr-vbig{font-size:28px;font-weight:900;color:var(--text);margin:6px 0 4px;letter-spacing:-.5px}
 .wr-vtx{font-size:12.5px;color:var(--text2);line-height:1.45}
+.wr-arch tr.wr-agrp th{text-align:center;font-size:9.5px;letter-spacing:.6px;color:var(--text2);border-bottom:2px solid var(--border2);padding:2px 4px}
+.wr-arch tr.wr-agrp th:empty{border-bottom:0}
+/* equal boxes: fixed layout, every archetype cell the same width and every row the same height */
+.wr-arch{table-layout:fixed;min-width:1180px}
+.wr-arch th.wr-aname,.wr-arch td.wr-aname{width:150px}
+.wr-arch th.wr-arolecol,.wr-arch td.wr-arolecell{width:150px}
+.wr-arch th.wr-ac,.wr-arch td.wr-ac{width:auto;min-width:0}
+.wr-arch tbody td{height:64px;box-sizing:border-box}
+.wr-arch th.wr-ac{font-size:8.8px!important;letter-spacing:0!important;padding:4px 1px!important;overflow-wrap:normal}
+.wr-arch td.wr-arolecell{vertical-align:middle;overflow:hidden}
+.wr-arch td.wr-arolecell .wr-arole{display:block;width:max-content;max-width:100%;overflow:hidden;text-overflow:ellipsis;margin:1px 0;line-height:14px;font-size:10px;padding:1px 6px}
+.wr-arch th.wr-aname,.wr-arch td.wr-aname{width:150px}
+.wr-arch th.wr-arolecol,.wr-arch td.wr-arolecell{width:140px}
 </style>'''
 
 JS = r'''<script id="wr-js">

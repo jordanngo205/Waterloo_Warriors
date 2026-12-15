@@ -50,30 +50,30 @@ STAT = {  # key: (label, unit, raw partial-credit distance, source)
 
 # rule: (stat, op, value, kind 'pct'|'raw', weight, required)
 R = lambda s, op, v, kind='raw', w=1, req=False: {'stat': s, 'op': op, 'v': v, 'kind': kind, 'w': w, 'req': req}
-ARCHETYPES = [
+ARCHETYPES = [  # ordered guard -> post: guard-only roles first, forward-only last, so blanks sit at the edges
+    # Rebounding guard, Spot-up shooter, Transition attacker and Cutter are U SPORTS additions built on Synergy play types
     ('Primary creator', 'G', [R('ast_pct', '>=', 25, req=True), R('usg', '>=', 22), R('creation', '>=', 75, 'pct')]),
+    ('Rebounding guard', 'G', [R('drb_pct', '>=', 13, req=True), R('orb_pct', '>=', 5), R('height', '>=', 69, w=.5)]),
     ('Shot creator', 'GF', [R('self_made', '>=', 85, 'pct', req=True), R('usg', '>=', 25, req=True), R('pts40', '>=', 18)]),
+    ('Connector', 'GF', [R('ast_pct', '>=', 18, req=True), R('ast_to', '>=', 1.5, req=True), R('usg', '<=', 20)]),
     ('Movement shooter', 'GF', [R('three_share', '>=', 55, req=True), R('p3', '>=', 31, req=True),
                                 R('off_screen', '>=', 80, 'pct'), R('tpa40', '>=', 7, w=.5)]),
+    ('Spot-up shooter', 'GF', [R('spot_up', '>=', 70, 'pct', req=True), R('three_share', '>=', 45, req=True), R('p3', '>=', 28),
+                               R('usg', '<=', 20, w=.5)]),
+    ('Perimeter disruptor', 'GF', [R('stl_pct', '>=', 4, req=True), R('pf40', '<=', 4, w=.5), R('def_ppp', '<=', 40, 'pct')]),
     ('3-and-D wing', 'GF', [R('three_share', '>=', 45, req=True), R('p3', '>=', 29.5, req=True), R('height', '>=', 70, req=True),
                             R('usg', '<=', 20, w=.5), R('stl_pct', '>=', 3), R('def_ppp', '<=', 40, 'pct')]),
+    ('Transition attacker', 'GF', [R('transition', '>=', 75, 'pct', req=True), R('usg', '>=', 15), R('rim_share', '>=', 30, w=.5)]),
     ('Slashing wing', 'GF', [R('rim_share', '>=', 45, req=True), R('self_made', '>=', 70, 'pct', req=True), R('ftr', '>=', 40),
                              R('putback', '<=', 10, w=.5)]),
-    ('Connector', 'GF', [R('ast_pct', '>=', 18, req=True), R('ast_to', '>=', 1.5, req=True), R('usg', '<=', 20)]),
+    ('Cutter', 'GF', [R('cut', '>=', 80, 'pct', req=True), R('rim_fg', '>=', 50), R('usg', '<=', 20, w=.5)]),
+    ('Glass cleaner', 'GF', [R('orb_pct', '>=', 10, req=True), R('drb_pct', '>=', 20, req=True)]),
     ('Stretch forward', 'F', [R('three_share', '>=', 33, req=True), R('p3', '>=', 28.5, req=True), R('height', '>=', 72)]),
     ('Post scorer', 'F', [R('post', '>=', 75, 'pct', req=True), R('usg', '>=', 22, req=True), R('three_share', '<=', 10),
                           R('ftr', '>=', 40)]),
     ('Rim runner', 'F', [R('rim_share', '>=', 60, req=True), R('rim_fg', '>=', 55, req=True), R('finisher', '>=', 75, 'pct'),
                          R('orb_pct', '>=', 9)]),
     ('Rim protector', 'F', [R('blk_pct', '>=', 5, req=True), R('drb_pct', '>=', 18), R('height', '>=', 73)]),
-    ('Glass cleaner', 'GF', [R('orb_pct', '>=', 10, req=True), R('drb_pct', '>=', 20, req=True)]),
-    ('Perimeter disruptor', 'GF', [R('stl_pct', '>=', 4, req=True), R('pf40', '<=', 4, w=.5), R('def_ppp', '<=', 40, 'pct')]),
-    # Role-player archetypes for U SPORTS, from Synergy play types (the actions themselves, not stand-ins)
-    ('Spot-up shooter', 'GF', [R('spot_up', '>=', 70, 'pct', req=True), R('three_share', '>=', 45, req=True), R('p3', '>=', 28),
-                               R('usg', '<=', 20, w=.5)]),
-    ('Transition attacker', 'GF', [R('transition', '>=', 75, 'pct', req=True), R('usg', '>=', 15), R('rim_share', '>=', 30, w=.5)]),
-    ('Cutter', 'GF', [R('cut', '>=', 80, 'pct', req=True), R('rim_fg', '>=', 50), R('usg', '<=', 20, w=.5)]),
-    ('Rebounding guard', 'G', [R('drb_pct', '>=', 13, req=True), R('orb_pct', '>=', 5), R('height', '>=', 69, w=.5)]),
 ]
 LOW_CONFIDENCE = {'3-and-D wing', 'Perimeter disruptor'}   # steals are a weak proxy; Synergy defense sample is small
 

@@ -43,6 +43,13 @@ try{
  // every row outlines exactly its highest number(s)
  document.querySelectorAll('#wr-arch tbody tr').forEach(function(tr){var c=[].slice.call(tr.querySelectorAll('td.wr-ac[data-p]')),mx=Math.max.apply(null,c.map(function(td){return +td.innerText;}));
    c.forEach(function(td){F(td.classList.contains('wr-a-max')===(+td.innerText===mx&&mx>0),'max outline wrong in '+tr.cells[0].innerText);});});
+ // archetype matrix: every box the same size, roles ordered guard -> forward (no blank columns in the middle)
+ var hs=[].map.call(document.querySelectorAll('#wr-arch tbody tr'),function(r){return Math.round(r.getBoundingClientRect().height);});
+ F(hs.every(function(v){return v===hs[0];}),'archetype rows uneven: '+hs.join(','));
+ var ws=[].map.call(document.querySelectorAll('#wr-arch tbody tr:first-child td.wr-ac'),function(c){return Math.round(c.getBoundingClientRect().width);});
+ F(ws.every(function(v){return Math.abs(v-ws[0])<=1;}),'archetype cells uneven: '+ws.join(','));
+ document.querySelectorAll('#wr-arch tbody tr').forEach(function(tr){var c=[].slice.call(tr.querySelectorAll('td.wr-ac')).map(function(td){return td.classList.contains('wr-a-x')?0:1;}).join('');
+   F(/^0*1+0*$/.test(c),'blank archetype cells in the middle of '+tr.cells[0].innerText.split('\n')[0]);});
  // all-teams table: Waterloo present, net PPP sorted
  var at=[].slice.call(document.querySelectorAll('#wr-at tr.wr-arow'));F(at.length>=30,'all-teams table rows '+at.length);
  F(document.querySelectorAll('#wr-at tr.wr-us-row').length===1,'Waterloo row missing in all-teams table');
