@@ -35,11 +35,19 @@ try{
  F(document.getElementById('wr-game-facts').innerText.indexOf(WD.games[0].opp)>=0,'game picker did not redraw');
  // archetypes: every fit recomputes from its own rules; matrix numbers match
  var AD=JSON.parse(document.getElementById('wr-arch-data').textContent);
- Object.keys(AD).forEach(function(k){var d=AD[k],t=0,w=0,cap=false;d.rules.forEach(function(r){t+=r.score*r.w;w+=r.w;if(r.req&&r.score<0.5)cap=true;F(r.score>=0&&r.score<=1,'rule score out of range '+k);});
+ Object.keys(AD).forEach(function(k){var d=AD[k],t=0,w=0,cap=false;d.rules.forEach(function(r){t+=r.score*r.w;w+=r.w;if(r.req&&(r.score<0.5||r.val==='no data'))cap=true;F(r.score>=0&&r.score<=1,'rule score out of range '+k);});
    var f=Math.round(100*t/w);if(cap)f=Math.min(f,49);F(Math.abs(f-d.fit)<=1,'fit '+k+' '+d.fit+' recomputes to '+f);
    var lab=d.fit>=75?'strong':d.fit>=60?'fit':d.fit>=50?'partial':'';F(lab===d.label,'label '+k);
    var td=document.querySelector('#wr-arch td[data-p="'+k.split('|')[0]+'"][data-a="'+k.split('|')[1]+'"]');F(td&&+td.innerText===d.fit,'matrix cell '+k);});
  F(document.getElementById('wr-arch-detail').innerText.length>40,'archetype detail empty');
+ // every row outlines exactly its highest number(s)
+ document.querySelectorAll('#wr-arch tbody tr').forEach(function(tr){var c=[].slice.call(tr.querySelectorAll('td.wr-ac[data-p]')),mx=Math.max.apply(null,c.map(function(td){return +td.innerText;}));
+   c.forEach(function(td){F(td.classList.contains('wr-a-max')===(+td.innerText===mx&&mx>0),'max outline wrong in '+tr.cells[0].innerText);});});
+ // all-teams table: Waterloo present, net PPP sorted
+ var at=[].slice.call(document.querySelectorAll('#wr-at tr.wr-arow'));F(at.length>=30,'all-teams table rows '+at.length);
+ F(document.querySelectorAll('#wr-at tr.wr-us-row').length===1,'Waterloo row missing in all-teams table');
+ var np=at.map(function(tr){return parseFloat(tr.cells[10].innerText);});F(np.every(function(v,i){return !i||v<=np[i-1];}),'all-teams not sorted by net PPP');
+ F(document.querySelector('#wr-at-scatter svg'),'all-teams scatter did not draw');
  showTab('overview',document.querySelectorAll('.nav-btn')[1]);
  F(qb.style.display!=='none','conference bar hidden on Overview');
  showTab('waterloo',document.getElementById('wr-nav'));

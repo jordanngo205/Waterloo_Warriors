@@ -581,6 +581,105 @@ def render(R):
         Click a game to see its flow above.</div>
       </div></div>''')
 
+    # ---- all U SPORTS teams: four factors from Synergy (three of them) ----------------
+    if TEAMS:
+        import numpy as np
+        def tf(o):
+            fga = o['shot2Attempt'] + o['shot3Attempt']
+            return {'efg': 100 * (o['shot2Made'] + o['shot3Made'] + .5 * o['shot3Made']) / fga,
+                    'tov': 100 * o['turnover'] / o['possessions'], 'ftr': 100 * o['ftAttempt'] / fga,
+                    'ppp': o['pointMade'] / o['possessions'], 'gp': o['gp']}
+        AT = []
+        for t in TEAMS:
+            o, d = tf(t['overall']['offense']), tf(t['overall']['defense'])
+            if o['gp'] < 3:
+                continue
+            AT.append({'name': t['team']['name'], 'conf': t['team']['conf'], 'gp': o['gp'], 'o': o, 'd': d,
+                       'n': {'efg': o['efg'] - d['efg'], 'tov': d['tov'] - o['tov'], 'ftr': o['ftr'] - d['ftr']},
+                       'net': o['ppp'] - d['ppp'], 'us': t['team']['name'] == TEAM})
+        FK = ['efg', 'tov', 'ftr']
+        X = np.array([[a['n'][k] for k in FK] for a in AT]); yv = np.array([a['net'] for a in AT])
+        Xs = (X - X.mean(0)) / X.std(0)
+        coef = np.linalg.lstsq(np.c_[np.ones(len(yv)), Xs], yv, rcond=None)[0]
+        pred = np.c_[np.ones(len(yv)), Xs] @ coef
+        r2 = 1 - ((yv - pred) ** 2).sum() / ((yv - yv.mean()) ** 2).sum()
+        share = coef[1:] ** 2 / (coef[1:] ** 2).sum()
+        order = sorted(range(len(AT)), key=lambda i: -AT[i]['net'])
+        prank = {i: r + 1 for r, i in enumerate(sorted(range(len(AT)), key=lambda i: -pred[i]))}
+        arank = {i: r + 1 for r, i in enumerate(order)}
+        ACOLS = [('off', 'eFG%', lambda a: a['o']['efg'], True), ('off', 'TOV%', lambda a: a['o']['tov'], False),
+                 ('off', 'FTR', lambda a: a['o']['ftr'], True),
+                 ('def', 'eFG%', lambda a: a['d']['efg'], False), ('def', 'TOV%', lambda a: a['d']['tov'], True),
+                 ('def', 'FTR', lambda a: a['d']['ftr'], False),
+                 ('net', 'eFG%', lambda a: a['n']['efg'], True), ('net', 'TOV%', lambda a: a['n']['tov'], True),
+                 ('net', 'FTR', lambda a: a['n']['ftr'], True)]
+        cstats = []
+        for _, _, fn, _ in ACOLS:
+            xs = [fn(a) for a in AT]; mu = sum(xs) / len(xs)
+            cstats.append((mu, (sum((x - mu) ** 2 for x in xs) / (len(xs) - 1)) ** .5 or 1))
+        trs = []
+        for i in order:
+            a = AT[i]
+            tds = []
+            for ci, (grp, lab, fn, hib) in enumerate(ACOLS):
+                v = fn(a); mu, sd = cstats[ci]; z = (v - mu) / sd * (1 if hib else -1)
+                vs = f'{v:+.1f}' if grp == 'net' else f'{v:.1f}'
+                tds.append(f'<td class="wr-hc {heat(z)} wr-g-{grp}" data-v="{vs}" data-z="{z:+.1f}" '
+                           f'data-tip="{e(a["name"])} · {dict(off="offense", net="net", **{"def": "defense (opponents)"})[grp]} {lab}: {vs} '
+                           f'(U SPORTS avg {mu:+.1f}); {abs(z):.1f} SD {"better" if z >= 0 else "worse"}">{vs}</td>')
+            d = prank[i] - arank[i]
+            trs.append(f'''<tr class="wr-arow{' wr-us-row' if a['us'] else ''}" data-conf="{e(a['conf'])}">
+              <td class="wr-hteam"><span class="wr-conf">{e(a['conf'])}</span> {e(a['name'])} <span class="wr-muted">{a['gp']}g</span></td>
+              {''.join(tds)}<td class="num">{a['net']:+.3f}</td><td class="num">{arank[i]}</td><td class="num">{prank[i]}</td>
+              <td class="num wr-muted">{d:+d}</td></tr>''')
+        wi = next((i for i, a in enumerate(AT) if a['us']), None)
+        fac_names = {'efg': 'Shooting (eFG%)', 'tov': 'Turnovers', 'ftr': 'Free throws'}
+        bars = ''.join(f'''<div class="wr-row"><div class="wr-lab wr-lab-wide">{fac_names[k]}</div>
+            <div class="wr-track" style="height:16px"><div class="wr-bar" style="left:0;width:{100 * share[j]:.0f}%;background:var(--wr-us);top:1px;height:14px"></div></div>
+            <div class="wr-val">{100 * share[j]:.0f}%</div></div>''' for j, k in enumerate(FK))
+        wl_line = ''
+        if wi is not None:
+            W_ = AT[wi]
+            rk = lambda key: 1 + sum(a['n'][key] > W_['n'][key] for a in AT)
+            wl_line = (f'<div class="wr-lead" style="margin-top:10px">Waterloo: net PPP {W_["net"]:+.3f} (#{arank[wi]} of {len(AT)}). '
+                       f'Shooting edge {W_["n"]["efg"]:+.1f} (#{rk("efg")}), turnover edge {W_["n"]["tov"]:+.1f} (#{rk("tov")}), '
+                       f'free-throw edge {W_["n"]["ftr"]:+.1f} (#{rk("ftr")}).</div>')
+        confs = sorted({a['conf'] for a in AT})
+        cbtn = '<button class="toggle-btn active" data-c="">All U SPORTS</button>' + ''.join(
+            f'<button class="toggle-btn" data-c="{e(c)}">{e(c)}</button>' for c in confs)
+        atpts = [{'x': a['n']['tov'], 'y': a['n']['efg'], 'conf': a['conf'], 'us': a['us'], 'name': a['name'],
+                  'tip': f'{a["name"]} ({a["conf"]}): eFG edge {a["n"]["efg"]:+.1f}, turnover edge {a["n"]["tov"]:+.1f}, net PPP {a["net"]:+.3f}'}
+                 for a in AT]
+        h.append(f'''<div class="section-hdr">Four factors, all U SPORTS teams <span class="wr-hdr-note">Synergy &middot; to {R["syn_date"]} &middot; {len(AT)} teams with 3+ games</span></div>
+          <div class="card"><div class="card-body">
+            <div class="grid2" style="align-items:start">
+              <div><div class="wr-sub">What decides net efficiency in U SPORTS</div>
+                <div class="wr-scatter-note">Share of the difference between teams' net points per possession that each factor accounts for
+                (standardised regression across {len(AT)} teams; together they explain {100 * r2:.0f}%). A bigger share means that battle
+                decides more, not that teams have more of it.</div>{bars}{wl_line}</div>
+              <div><div class="wr-sub">Turnover edge vs shooting edge</div>
+                <div class="wr-scatter-note">Across: turnovers forced minus committed, per 100 possessions. Up: eFG% minus eFG% allowed.
+                Up and right is better at both.</div><div id="wr-at-scatter" class="wr-chart"></div></div>
+            </div>
+            <div class="wr-toolbar" style="margin-top:14px"><div class="toggle-group" id="wr-at-conf">{cbtn}</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap"><div class="toggle-group" id="wr-at-group">
+                <button class="toggle-btn active" data-g="all">All</button><button class="toggle-btn" data-g="off">Offense</button>
+                <button class="toggle-btn" data-g="def">Defense</button><button class="toggle-btn" data-g="net">Net</button></div>
+              <div class="toggle-group" id="wr-at-mode"><button class="toggle-btn active" data-m="v">Values</button><button class="toggle-btn" data-m="z">Z-scores</button></div></div></div>
+            <div style="overflow-x:auto"><table class="wr-heat" id="wr-at"><thead>
+              <tr class="wr-grp"><th></th><th colspan="3" class="wr-g-off">Offense</th><th colspan="3" class="wr-g-def">Defense <span class="wr-hdr-note">(opponents)</span></th>
+              <th colspan="3" class="wr-g-net">Net</th><th colspan="4">Ranking</th></tr>
+              <tr><th class="wr-hteam">Team</th>{''.join(f'<th class="wr-hc wr-g-{g}">{l}</th>' for g, l, *_ in ACOLS)}
+              <th class="num">Net PPP</th><th class="num">Rank</th><th class="num" title="Rank the three factors predict">Proj.</th><th class="num">Diff</th></tr></thead>
+              <tbody>{''.join(trs)}</tbody></table></div>
+            <div class="wr-heat-legend">Worse {legend} Better <span class="wr-muted">&nbsp;against all U SPORTS teams, in standard deviations</span></div>
+            <div class="wr-foot">Three of the four factors: Synergy doesn't count offensive rebounds, so rebounding can't be shown for every team
+            (Waterloo's is in the game-by-game table above). Synergy counts a new possession after every offensive rebound, so its turnover
+            rates run lower than box-score ones. Rank = net points per possession; Proj. = the rank the three factors predict.
+            Conference filters only hide rows; colours and ranks are always against all U SPORTS. Data to {R["syn_date"]} (Synergy login pending refresh).</div>
+          </div></div>''')
+        h.append('<script type="application/json" id="wr-at-data">' + json.dumps(atpts, separators=(',', ':')).replace('</', '<\\/') + '</script>')
+
     # wins vs losses + where the points come from
     wl_html = ''
     if R['wl_rows']:
@@ -653,22 +752,32 @@ def render(R):
     qual = [p for p in AB['players'] if p['qualified']]
     if qual:
         names = [a[0] for a in archetypes.ARCHETYPES]
-        hdr = ''.join(f'<th class="wr-ac" title="{e(n)}">{e(n)}{"&dagger;" if n in archetypes.LOW_CONFIDENCE else ""}</th>' for n in names)
+        # grey for low fits, then light yellow up to dark yellow; same steps as the legend
+        shade = lambda v: 'wr-s0' if v < 30 else 'wr-s1' if v < 45 else 'wr-s2' if v < 60 else 'wr-s3' if v < 75 else 'wr-s4' if v < 90 else 'wr-s5'
+        hdr = ''.join(f'<th class="wr-ac" title="{e(n)}">{e(n).replace("-", "&#8209;")}{"&dagger;" if n in archetypes.LOW_CONFIDENCE else ""}</th>' for n in names)
         rows_h = []
         for p in qual:
-            roles = sorted([(n, f) for n, f in p['fits'].items() if f['fit'] >= 60], key=lambda kv: -kv[1]['fit'])
-            best_h = (' '.join(f'<span class="wr-arole wr-a-{f["label"]}">{e(n)}</span>' for n, f in roles)
-                      or '<span class="wr-muted">no clear role</span>')
+            ranked = sorted(p['fits'].items(), key=lambda kv: -kv[1]['fit'])
+            roles = [(n, f) for n, f in ranked if f['fit'] >= 60]
+            if roles:
+                best_h = ' '.join(f'<span class="wr-arole {shade(f["fit"])}">{e(n)} {f["fit"]}</span>' for n, f in roles)
+            elif ranked[0][1]['fit'] >= 50:
+                best_h = f'<span class="wr-arole {shade(ranked[0][1]["fit"])}">{e(ranked[0][0])} {ranked[0][1]["fit"]}</span> <span class="wr-muted" style="font-size:10.5px">partial</span>'
+            else:
+                best_h = (f'<span class="wr-muted" style="font-size:10.5px">closest</span> <span class="wr-arole wr-arole-dim">{e(ranked[0][0])} '
+                          f'{ranked[0][1]["fit"]}</span>')
+            top = ranked[0][1]['fit']
             cells = []
             for n in names:
                 f = p['fits'][n]
                 if f['pos_excluded']:
                     cells.append('<td class="wr-ac wr-a-x" data-tip="Not a position this archetype allows">&middot;</td>')
                 else:
-                    cells.append(f'<td class="wr-ac wr-a-{f["label"] or "none"}" data-p="{e(p["no"])}" data-a="{e(n)}">{f["fit"]}</td>')
+                    mx = ' wr-a-max' if f['fit'] == top and top > 0 else ''
+                    cells.append(f'<td class="wr-ac {shade(f["fit"])}{mx}" data-p="{e(p["no"])}" data-a="{e(n)}">{f["fit"]}</td>')
             ht = f'{p["height"] // 12}\'{p["height"] % 12}"' if p['height'] else ''
-            rows_h.append(f'<tr><td class="wr-aname">#{e(p["no"])} {e(p["name"])} <span class="wr-muted">{p["pos"]} {ht}</span></td>'
-                          f'<td>{best_h}</td>{"".join(cells)}</tr>')
+            rows_h.append(f'<tr><td class="wr-aname">#{e(p["no"])} {e(p["name"])}<br><span class="wr-muted" style="font-size:10.5px">{p["pos_full"]} &middot; {ht}</span></td>'
+                          f'<td class="wr-arolecell">{best_h}</td>{"".join(cells)}</tr>')
         unq = [p for p in AB['players'] if not p['qualified']]
 
         def fmt_val(k, v):
@@ -705,17 +814,19 @@ def render(R):
           <div class="card"><div class="card-body">
             <div class="wr-lead">Each role is a short list of rules; a player's fit is the share of them she meets, with partial credit
             when she's close. <b>Click any number</b> to see the rules behind it.</div>
-            <div style="overflow-x:auto"><table class="wr-arch" id="wr-arch"><thead><tr><th class="wr-aname">Player</th><th>Roles (60+)</th>{hdr}</tr></thead>
+            <div style="overflow-x:auto"><table class="wr-arch" id="wr-arch"><thead><tr><th class="wr-aname">Player</th><th>Role</th>{hdr}</tr></thead>
             <tbody>{"".join(rows_h)}</tbody></table></div>
-            <div class="wr-heat-legend"><i class="wr-a-strong"></i> 75+ strong <i class="wr-a-fit" style="margin-left:10px"></i> 60+ fit
-              <i class="wr-a-partial" style="margin-left:10px"></i> 50+ partial <span class="wr-muted" style="margin-left:10px">&middot; = position not eligible</span></div>
+            <div class="wr-heat-legend">Fit <i class="wr-s0"></i><i class="wr-s1"></i><i class="wr-s2"></i><i class="wr-s3"></i><i class="wr-s4"></i><i class="wr-s5"></i>
+              <span class="wr-muted">&nbsp;0 &rarr; 100 &middot; outlined = her highest &middot; labels: 75+ strong, 60+ fit, 50+ partial &middot; &middot; = position not eligible</span></div>
             <div id="wr-arch-detail" class="wr-arch-detail" data-default="{e(first["no"])}|{e(first_best)}"></div>
             <div class="wr-foot">Same engine as the Canada player tracker: rule met = 1, short of it = partial credit falling to 0
-            (12 percentile points, or a set distance for raw values), missing data = 0.5. A required rule under 0.5 caps the fit at 49;
+            (12 percentile points, or a set distance for raw values), missing data = 0.5. A required rule under 0.5, or with no data, caps the fit at 49;
             a position the role doesn't allow scores 0. Percentile rules use Synergy play types, which see the actual actions
             (off-screen, post-up, pick-and-roll), compared with {AB["pool"]} U SPORTS players with 4+ games (Synergy data to {R["syn_date"]}).
             Box-score rates (assist %, steal %, rebound %) exist only for Waterloo, so those rules use fixed thresholds.
             Positions are the roster's Guard/Forward; big-player roles allow forwards.
+            The last four roles (spot-up shooter, transition attacker, cutter, rebounding guard) are U SPORTS additions built
+            on Synergy play types, so every rotation player can be placed; a player under 50 everywhere shows her closest role.
             &dagger; Low confidence: steals and a small Synergy defense sample are weak measures of perimeter defense.
             Qualified: 6.5+ minutes per game, 5+ games{(". Not shown: " + ", ".join(p["name"] for p in unq)) if unq else ""}.</div>
           </div></div>''')
@@ -822,8 +933,11 @@ td .wr-good:only-child,td .wr-bad:only-child{font-size:inherit}
 .wr-scatter-note{font-size:11.5px;color:var(--text2);line-height:1.45;margin-bottom:6px}
 .wr-arch{border-collapse:separate;border-spacing:2px;font-size:12.5px;width:100%}
 .wr-arch th{font-size:10px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.3px;padding:4px 4px;vertical-align:bottom;text-align:left}
-.wr-arch th.wr-ac{text-align:center;white-space:normal;width:64px;line-height:1.2}
-.wr-arch td{padding:7px 6px;white-space:nowrap}
+.wr-arch th.wr-ac{text-align:center;white-space:normal;width:52px;min-width:52px;line-height:1.15;font-size:9.5px;letter-spacing:.2px;word-break:keep-all;overflow-wrap:normal;hyphens:none}
+.wr-arch td.wr-arolecell{white-space:normal;width:150px;min-width:140px}
+.wr-arch td.wr-arolecell .wr-arole{display:inline-block;white-space:nowrap;font-size:10.5px;padding:1px 7px;margin:1px 0}
+.wr-arch td.wr-aname{white-space:nowrap;line-height:1.25}
+.wr-arch td{padding:6px 4px;white-space:nowrap}
 .wr-arch td.wr-ac{text-align:center;border-radius:4px;font-variant-numeric:tabular-nums;cursor:pointer;font-weight:600}
 .wr-arch td.wr-ac:hover{outline:2px solid var(--ink)}
 .wr-arch td.wr-ac.wr-a-sel{outline:2px solid var(--ink)}
@@ -837,6 +951,12 @@ td .wr-good:only-child,td .wr-bad:only-child{font-size:inherit}
 .wr-sbar{display:inline-block;width:70px;height:8px;background:var(--bg4);border-radius:4px;vertical-align:middle;margin-right:6px;overflow:hidden}
 .wr-sbar i{display:block;height:100%;background:var(--wr-us)}
 .wr-req{font-size:10px;font-weight:700;color:var(--ink);background:var(--gold);border-radius:3px;padding:1px 5px;margin-left:6px}
+.wr-heat tr.wr-us-row td{font-weight:800}.wr-heat tr.wr-us-row td.wr-hteam{background:var(--gold);color:var(--ink)}
+.wr-conf{display:inline-block;min-width:34px;font-size:9.5px;font-weight:700;color:var(--text2);background:var(--bg4);border-radius:3px;padding:1px 4px;margin-right:4px;text-align:center}
+.wr-s0{background:var(--bg3);color:var(--text3)}.wr-s1{background:#faf5e1;color:var(--text2)}.wr-s2{background:#fcebb0}
+.wr-s3{background:#f6d35a}.wr-s4{background:#e0b400;color:#111}.wr-s5{background:#c99a00;color:#111}
+.wr-arch td.wr-ac.wr-a-max{outline:2px solid var(--ink);outline-offset:-2px;font-weight:800}
+.wr-arole-dim{background:var(--bg4);color:var(--text2)}
 </style>'''
 
 JS = r'''<script id="wr-js">
@@ -1011,7 +1131,7 @@ var AD=JSON.parse((document.getElementById('wr-arch-data')||{textContent:'{}'}).
 function showArch(key){var d=AD[key],box=document.getElementById('wr-arch-detail');if(!d||!box)return;
   document.querySelectorAll('#wr-arch td.wr-ac').forEach(function(td){td.classList.toggle('wr-a-sel',td.getAttribute('data-p')+'|'+td.getAttribute('data-a')===key);});
   var lab=d.label?d.label:(d.fit>=50?'partial':'not a fit');
-  var h='<h4>'+esc(d.player)+' &middot; '+esc(d.arch)+': '+d.fit+' <span class="wr-muted" style="font-weight:400">('+esc(lab)+(d.capped?', capped at 49: a required rule is missed':'')+')</span></h4>';
+  var h='<h4>'+esc(d.player)+' &middot; '+esc(d.arch)+': '+d.fit+' <span class="wr-muted" style="font-weight:400">('+esc(lab)+(d.capped?', capped at 49: a required rule is missed or has no data':'')+')</span></h4>';
   h+='<table><tbody>';d.rules.forEach(function(r){var mark=r.score>=1?'\u2713 met':r.score<=0?'\u2717 missed':'partial';
     h+='<tr><td>'+r.rule+(r.req?'<span class="wr-req">required</span>':'')+(r.w<1?' <span class="wr-muted">(half weight)</span>':'')+'</td><td class="num">'+esc(r.val)+'</td>'
       +'<td><span class="wr-sbar"><i style="width:'+Math.round(100*r.score)+'%"></i></span>'+mark+'</td><td class="wr-muted" style="font-size:11px">'+esc(r.src)+'</td></tr>';});
@@ -1019,6 +1139,29 @@ function showArch(key){var d=AD[key],box=document.getElementById('wr-arch-detail
   box.innerHTML=h;}
 document.querySelectorAll('#wr-arch td.wr-ac[data-p]').forEach(function(td){td.addEventListener('click',function(){showArch(td.getAttribute('data-p')+'|'+td.getAttribute('data-a'));});});
 var adb=document.getElementById('wr-arch-detail');if(adb)showArch(adb.getAttribute('data-default'));
+// ---- all-teams four factors ----
+function tg(groupId,attr,fn){document.querySelectorAll('#'+groupId+' .toggle-btn').forEach(function(b){b.addEventListener('click',function(){
+  document.querySelectorAll('#'+groupId+' .toggle-btn').forEach(function(x){x.classList.remove('active');});b.classList.add('active');fn(b.getAttribute(attr));});});}
+tg('wr-at-conf','data-c',function(c){document.querySelectorAll('#wr-at tr.wr-arow').forEach(function(tr){tr.style.display=(!c||tr.getAttribute('data-conf')===c)?'':'none';});atConf=c;drawAT();});
+tg('wr-at-group','data-g',function(g){var t=document.getElementById('wr-at');t.classList.remove('only-off','only-def','only-net');if(g!=='all')t.classList.add('only-'+g);});
+tg('wr-at-mode','data-m',function(m){document.querySelectorAll('#wr-at td[data-v]').forEach(function(td){td.textContent=td.getAttribute(m==='z'?'data-z':'data-v');});});
+var atConf='';
+function drawAT(){var box=document.getElementById('wr-at-scatter');if(!box)return;
+  var P=JSON.parse(document.getElementById('wr-at-data').textContent),W=box.clientWidth||400,H=300,l=40,r=14,top=14,bot=34;box.innerHTML='';
+  var svg=el('svg',{width:W,height:H,role:'img','aria-label':'Turnover edge vs shooting edge, all U SPORTS teams'},box);
+  var xm=Math.max.apply(null,P.map(function(p){return Math.abs(p.x);}))*1.12,ym=Math.max.apply(null,P.map(function(p){return Math.abs(p.y);}))*1.12;
+  var x=function(v){return l+(v+xm)/(2*xm)*(W-l-r);},y=function(v){return top+(ym-v)/(2*ym)*(H-top-bot);};
+  el('line',{x1:x(0),x2:x(0),y1:top,y2:H-bot,stroke:'var(--border2)','stroke-dasharray':'4 4'},svg);
+  el('line',{x1:l,x2:W-r,y1:y(0),y2:y(0),stroke:'var(--border2)','stroke-dasharray':'4 4'},svg);
+  var tx=xm>12?5:2;for(var v=-Math.floor(xm/tx)*tx;v<=xm;v+=tx)txt(svg,x(v),H-bot+14,(v>0?'+':'')+v,{'text-anchor':'middle','font-size':10,fill:'var(--text3)'});
+  var ty=ym>12?5:2;for(v=-Math.floor(ym/ty)*ty;v<=ym;v+=ty)txt(svg,l-6,y(v)+3,(v>0?'+':'')+v,{'text-anchor':'end','font-size':10,fill:'var(--text3)'});
+  txt(svg,(l+W-r)/2,H-3,'Turnover edge (per 100 possessions)',{'text-anchor':'middle','font-size':10.5,'font-weight':600});
+  txt(svg,W-r,top+8,'BETTER AT BOTH',{'text-anchor':'end','font-size':9,'font-weight':700,fill:'var(--text3)'});
+  P.slice().sort(function(a,b){return a.us-b.us;}).forEach(function(p){var on=!atConf||p.conf===atConf;
+    var c=el('circle',{cx:x(p.x),cy:y(p.y),r:p.us?8:5,fill:p.us?'var(--gold)':(on?'var(--wr-them)':'var(--border2)'),stroke:p.us?'var(--ink)':'var(--bg2)','stroke-width':p.us?2:1.5,opacity:on||p.us?1:.6},svg);
+    c.addEventListener('mousemove',function(ev){showTip(esc(p.tip),ev.clientX,ev.clientY);});c.addEventListener('mouseleave',hideTip);
+    if(p.us)txt(svg,x(p.x)+11,y(p.y)+4,'Waterloo',{'font-size':11,'font-weight':800,fill:'var(--text)'});});
+}
 // ---- heatmap toggles + row click ----
 document.querySelectorAll('#wr-ff-group .toggle-btn').forEach(function(b){b.addEventListener('click',function(){
   document.querySelectorAll('#wr-ff-group .toggle-btn').forEach(function(x){x.classList.remove('active');});b.classList.add('active');
@@ -1028,7 +1171,7 @@ document.querySelectorAll('#wr-ff-mode .toggle-btn').forEach(function(b){b.addEv
   var m=b.getAttribute('data-m');document.querySelectorAll('#wr-heat td[data-v]').forEach(function(td){td.textContent=td.getAttribute(m==='z'?'data-z':'data-v');});});});
 function pick(id){sel.value=id;drawGame(id);document.getElementById('wr-game').scrollIntoView({behavior:'smooth',block:'center'});}
 document.querySelectorAll('#wr-heat tr.wr-hrow').forEach(function(tr){tr.addEventListener('click',function(){pick(tr.getAttribute('data-game'));});});
-function drawAll(){if(!wt.classList.contains('active'))return;drawGame(sel.value||D.games[D.games.length-1].id);drawMinutes();drawScatter();}
+function drawAll(){if(!wt.classList.contains('active'))return;drawGame(sel.value||D.games[D.games.length-1].id);drawMinutes();drawScatter();drawAT();}
 window.WR_draw=drawAll;
 var rz;window.addEventListener('resize',function(){clearTimeout(rz);rz=setTimeout(drawAll,150);});
 drawAll();

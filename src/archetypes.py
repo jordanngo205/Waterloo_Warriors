@@ -7,7 +7,8 @@ Each archetype is a list of rules (stat, >= or <=, threshold, weight, required).
 Rule score: 1 if met; otherwise falls in a straight line to 0 at `dist` short
 (12 percentile points for percentile rules; per-stat distance for raw rules).
 Missing stat: 0.5, marked "no data".
-Fit = 100 x weighted average. A required rule under 0.5 caps the fit at 49.
+Fit = 100 x weighted average. A required rule under 0.5 caps the fit at 49, and so does a
+required rule with no data (it can't confirm the role).
 Position not allowed: fit 0. Labels: 75+ strong, 60+ fit, 50+ partial.
 Qualified: 6.5+ minutes per game and 5+ games.
 
@@ -43,6 +44,8 @@ STAT = {  # key: (label, unit, raw partial-credit distance, source)
     'off_screen': ('Off-screen + handoff share', '%', None, 'syn'),
     'post': ('Post-up share', '%', None, 'syn'), 'finisher': ('Cut + roll + putback share', '%', None, 'syn'),
     'putback': ('Putback share', '%', 10, 'syn'), 'def_ppp': ('PPP allowed (Synergy defense)', '', None, 'syn'),
+    'spot_up': ('Spot-up share', '%', None, 'syn'), 'transition': ('Transition share', '%', None, 'syn'),
+    'cut': ('Cut share', '%', None, 'syn'),
 }
 
 # rule: (stat, op, value, kind 'pct'|'raw', weight, required)
@@ -65,6 +68,12 @@ ARCHETYPES = [
     ('Rim protector', 'F', [R('blk_pct', '>=', 5, req=True), R('drb_pct', '>=', 18), R('height', '>=', 73)]),
     ('Glass cleaner', 'GF', [R('orb_pct', '>=', 10, req=True), R('drb_pct', '>=', 20, req=True)]),
     ('Perimeter disruptor', 'GF', [R('stl_pct', '>=', 4, req=True), R('pf40', '<=', 4, w=.5), R('def_ppp', '<=', 40, 'pct')]),
+    # Role-player archetypes for U SPORTS, from Synergy play types (the actions themselves, not stand-ins)
+    ('Spot-up shooter', 'GF', [R('spot_up', '>=', 70, 'pct', req=True), R('three_share', '>=', 45, req=True), R('p3', '>=', 28),
+                               R('usg', '<=', 20, w=.5)]),
+    ('Transition attacker', 'GF', [R('transition', '>=', 75, 'pct', req=True), R('usg', '>=', 15), R('rim_share', '>=', 30, w=.5)]),
+    ('Cutter', 'GF', [R('cut', '>=', 80, 'pct', req=True), R('rim_fg', '>=', 50), R('usg', '<=', 20, w=.5)]),
+    ('Rebounding guard', 'G', [R('drb_pct', '>=', 13, req=True), R('orb_pct', '>=', 5), R('height', '>=', 69, w=.5)]),
 ]
 LOW_CONFIDENCE = {'3-and-D wing', 'Perimeter disruptor'}   # steals are a weak proxy; Synergy defense sample is small
 
@@ -92,7 +101,7 @@ def fit(player, arch):
         v = player['stats'].get(r['stat'])
         p = player['pct'].get(r['stat'])
         sc, shown = score_rule(r, v, p)
-        if r['req'] and sc < .5:
+        if r['req'] and (sc < .5 or shown is None):   # a required rule with no data can't confirm the role either
             capped = True
         tot += sc * r['w']; wsum += r['w']
         out.append({**r, 'score': sc, 'value': v, 'pctile': p, 'nodata': shown is None})
@@ -114,6 +123,7 @@ def synergy_shares(p):
             'off_screen': 100 * P('Off Screen', 'Handoffs') / poss, 'post': 100 * P('Post-Up') / poss,
             'finisher': 100 * P('Cut', 'P&R Roll Man', 'Offensive Rebounds') / poss,
             'putback': 100 * P('Offensive Rebounds') / poss,
+            'spot_up': 100 * P('Spot Up') / poss, 'transition': 100 * P('Transition') / poss, 'cut': 100 * P('Cut') / poss,
             'def_ppp': d['pointMade'] / d['possessions'] if d.get('possessions', 0) >= 20 else None}
 
 
