@@ -34,6 +34,7 @@ UA = ('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/130 Safari/537.36')
 MIN_PAUSE, MAX_PAUSE = 3.0, 6.0
 PHOTO_W = 360
+BACKOFF = (30, 60, 120)
 
 S = requests.Session()
 S.headers['User-Agent'] = UA
@@ -45,9 +46,23 @@ def get(url, cache=None, binary=False):
     global n_requests
     if cache and cache.exists():
         return cache.read_bytes() if binary else cache.read_text()
-    time.sleep(random.uniform(MIN_PAUSE, MAX_PAUSE))
-    n_requests += 1
-    r = S.get(BASE + url if url.startswith('/') else url, timeout=60)
+    for wait in (*BACKOFF, None):                # the site sometimes resets a connection; retry slowly
+        time.sleep(random.uniform(MIN_PAUSE, MAX_PAUSE))
+        n_requests += 1
+        try:
+            r = S.get(BASE + url if url.startswith('/') else url, timeout=60)
+            if r.status_code < 500:
+                break
+        except requests.ConnectionError as e:
+            if wait is None:
+                raise
+            print(f'  connection error ({e.__class__.__name__}), retrying in {wait}s', flush=True)
+            time.sleep(wait)
+            continue
+        if wait is None:
+            break
+        print(f'  HTTP {r.status_code}, retrying in {wait}s', flush=True)
+        time.sleep(wait)
     r.raise_for_status()
     body = r.content if binary else r.text
     if cache:
@@ -113,8 +128,9 @@ def split(x):
 def parse_box(html):
     date = re.search(r'on (\d{1,2}/\d{1,2}/\d{4})', re.search(r'<title>(.*?)</title>', html, re.S).group(1))
     tables = re.findall(r'<table[^>]*>(.*?)</table>', html, re.S)
-    score = [cells(r) for r in re.findall(r'<tr[^>]*>(.*?)</tr>', tables[0], re.S)][1:3]
-    teams = [(re.sub(r'^Winner\s+', '', r[0]), int(r[-2])) for r in score]   # ('WATERLOO Waterloo', 57)
+    head, *score = [cells(r) for r in re.findall(r'<tr[^>]*>(.*?)</tr>', tables[0], re.S)][0:3]
+    tot = next(i for i, h in enumerate(head) if h.startswith('Total'))   # by name: 'Records' is sometimes missing
+    teams = [(re.sub(r'^Winner\s+', '', r[0]), int(r[tot])) for r in score]   # ('WATERLOO Waterloo', 57)
     us_i = next(i for i, t in enumerate(teams) if 'Waterloo' in t[0])
     us, them = teams[us_i][1], teams[1 - us_i][1]
     players = []
@@ -139,8 +155,44 @@ def parse_box(html):
                 'pf': int(d['PF']), 'fgm': fgm, 'fga': fga, 'tpm': tpm, 'tpa': tpa, 'ftm': ftm, 'fta': fta,
             })
         break                                  # first Waterloo table = full game; later ones are quarters
+    q = [i for i, h in enumerate(head) if h.isdigit()]           # quarter columns (OT shows up as more)
+    quarters = {'us': [int(score[us_i][i] or 0) for i in q], 'them': [int(score[1 - us_i][i] or 0) for i in q]}
     return {'date': datetime.strptime(date.group(1), '%m/%d/%Y').date().isoformat(),
-            'us': us, 'them': them, 'wl': 'W' if us > them else 'L', 'players': players}
+            'us': us, 'them': them, 'wl': 'W' if us > them else 'L', 'players': players,
+            'quarters': quarters, 'team': team_totals(tables)}
+
+
+MISC = {'Points in the Paint': 'paint', 'Fast Break Points': 'fastbreak', 'Second Chance Points': 'second',
+        'Points off Turnovers': 'pts_off_to', 'Bench Points': 'bench'}
+
+
+def team_totals(tables):
+    """Both teams' full-game 'Totals' rows plus the misc-scoring block that follows each.
+    -> {'us': {...}, 'them': {...}}. Team rebounds are included, as on the official sheet."""
+    out, side = {}, None
+    for t in tables:
+        cap = re.search(r'<caption[^>]*>(.*?)</caption>', t, re.S)
+        rows = [cells(r) for r in re.findall(r'<tr[^>]*>(.*?)</tr>', t, re.S)]
+        if not rows:
+            continue
+        if cap and 'GS' in rows[0]:                                  # full-game box (quarter boxes lack GS)
+            side = 'us' if text(cap.group(1)).startswith('Waterloo') else 'them'
+            if side in out:
+                side = None
+                continue
+            d = dict(zip(rows[0], next(r for r in rows if len(r) > 1 and r[1] == 'Totals')))
+            fgm, fga = split(d['FG']); tpm, tpa = split(d['3PT']); ftm, fta = split(d['FT'])
+            orb, drb = split(d['ORB-DRB'])
+            out[side] = {'pts': int(d['PTS']), 'fgm': fgm, 'fga': fga, 'tpm': tpm, 'tpa': tpa, 'ftm': ftm,
+                         'fta': fta, 'oreb': orb, 'dreb': drb, 'reb': int(d['REB']), 'ast': int(d['A']),
+                         'tov': int(d['TO']), 'stl': int(d['STL']), 'blk': int(d['BLK']), 'pf': int(d['PF'])}
+        elif side and rows[0] and rows[0][0].startswith('Technical Fouls'):
+            for c in (c for r in rows for c in r):
+                k, _, v = c.partition(':')
+                if k.strip() in MISC:
+                    out[side][MISC[k.strip()]] = int(v.strip() or 0)
+            side = None
+    return out
 
 
 def check_box(g):
@@ -150,6 +202,17 @@ def check_box(g):
     tot = sum(p['pts'] for p in g['players'])
     if tot != g['us']:
         errs.append(f'players total {tot} vs team score {g["us"]}')
+    for side in ('us', 'them'):                       # both teams' totals rows and line scores
+        t = g['team'].get(side)
+        if not t:
+            errs.append(f'{side}: no team totals row')
+            continue
+        if t['pts'] != g[side] or sum(g['quarters'][side]) != g[side]:
+            errs.append(f"{side}: totals {t['pts']} / quarters {sum(g['quarters'][side])} vs score {g[side]}")
+        if 2 * (t['fgm'] - t['tpm']) + 3 * t['tpm'] + t['ftm'] != t['pts']:
+            errs.append(f'{side}: team shooting does not add up to {t["pts"]}')
+        if t['oreb'] + t['dreb'] != t['reb']:
+            errs.append(f'{side}: ORB+DRB != REB')
     return errs
 
 
@@ -224,7 +287,13 @@ def main():
         g = parse_box(get(s['box_url'], cache=RAW / season / f'box_{s["box_id"]}.html'))
         g.update(id=s['box_id'], opp=s['opp'], ha=s['ha'], neutral=s['neutral'], conference=s['conference'])
         errs = check_box(g)
-        problems += [f'{g["date"]} {g["opp"]}: {e}' for e in errs]
+        # The opponent's half of the sheet is typed by their stat crew and sometimes doesn't add up
+        # (2026-27: Lakehead, Toronto). Keep the game, flag the opponent stats, leave Waterloo's checked.
+        opp_errs = [e for e in errs if e.startswith('them:')]
+        g['opp_box_ok'] = not opp_errs
+        for e in opp_errs:
+            print(f'  note: {g["date"]} {g["opp"]}: official sheet inconsistent ({e}); opponent box stats flagged')
+        problems += [f'{g["date"]} {g["opp"]}: {e}' for e in errs if e not in opp_errs]
         games.append(g)
     games.sort(key=lambda g: g['date'])
 

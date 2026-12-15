@@ -37,6 +37,7 @@ fi
 echo "synergy: $SYNERGY"
 
 python3 src/build_dashboard.py || fail "dashboard build"
+python3 src/waterloo_report.py || fail "Waterloo report"
 python3 src/build_tracker.py   || fail "tracker build"
 python3 tools/audit.py         || fail "data audit"
 ./tools/check_dashboard.sh     || fail "dashboard checks"

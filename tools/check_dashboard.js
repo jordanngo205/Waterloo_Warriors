@@ -3,6 +3,23 @@ var R={errors:window.__E,fails:[],notes:[]};
 function F(ok,msg){ if(!ok) R.fails.push(msg); }
 function byName(n){return TEAMS.filter(function(t){return t.name===n;})[0];}
 try{
+ // 0. Waterloo Report: default tab, internally consistent, conference bar hidden only there
+ var wt=document.getElementById('tab-waterloo'), qb=document.querySelector('.qual-bar');
+ F(wt && wt.classList.contains('active'),'Waterloo Report is not the default tab');
+ F(qb.style.display==='none','conference bar visible on Waterloo Report');
+ var rows=[].slice.call(wt.querySelectorAll('.wr-val-wide')).map(function(x){return x.innerText.trim();});
+ var w=rows.filter(function(r){return r[0]==='W';}).length, l=rows.filter(function(r){return r[0]==='L';}).length;
+ var cards=wt.querySelectorAll('.stat-card .wr-v');
+ F(cards[0].innerText.trim()===w+'-'+l,'record card '+cards[0].innerText+' vs game log '+w+'-'+l);
+ var marg=rows.map(function(r){var m=r.match(/(\d+)-(\d+)/);return (+m[1])-(+m[2]);});
+ F(rows.every(function(r){var m=r.match(/^([WL]) (\d+)-(\d+)$/);return m&&((+m[2]>+m[3])===(m[1]==='W'));}),'game log W/L disagrees with score');
+ var avg=marg.reduce(function(a,b){return a+b;},0)/marg.length;
+ F(Math.abs(avg-parseFloat(cards[3].innerText))<0.051,'avg margin card '+cards[3].innerText+' vs game log '+avg.toFixed(2));
+ F(wt.querySelectorAll('.wr-keep .wr-item').length>0 && wt.querySelectorAll('.wr-fix .wr-item').length>0,'keep/clean-up list empty');
+ wt.querySelectorAll('.wr-item').forEach(function(it){F(it.querySelector('.wr-src').innerText.length>5,'verdict without a source: '+it.innerText.slice(0,40));});
+ showTab('overview',document.querySelectorAll('.nav-btn')[1]);
+ F(qb.style.display!=='none','conference bar hidden on Overview');
+ showTab('waterloo',document.getElementById('wr-nav'));
  var btn=document.querySelectorAll('#conf-group .toggle-btn');
  // 1. every tab renders, under every conference
  ['','CW','OUA','RSEQ','AUS'].forEach(function(c,i){ setConf(c,btn[i]);
