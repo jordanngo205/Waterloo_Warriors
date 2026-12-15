@@ -633,34 +633,87 @@ def render(R):
               {''.join(tds)}<td class="num">{a['net']:+.3f}</td><td class="num">{arank[i]}</td><td class="num">{prank[i]}</td>
               <td class="num wr-muted">{d:+d}</td></tr>''')
         wi = next((i for i, a in enumerate(AT) if a['us']), None)
-        fac_names = {'efg': 'Shooting (eFG%)', 'tov': 'Turnovers', 'ftr': 'Free throws'}
-        bars = ''.join(f'''<div class="wr-row"><div class="wr-lab wr-lab-wide">{fac_names[k]}</div>
-            <div class="wr-track" style="height:16px"><div class="wr-bar" style="left:0;width:{100 * share[j]:.0f}%;background:var(--wr-us);top:1px;height:14px"></div></div>
-            <div class="wr-val">{100 * share[j]:.0f}%</div></div>''' for j, k in enumerate(FK))
-        wl_line = ''
+        # points of efficiency margin (per 100 possessions) that one point of each edge is worth: raw regression
+        raw = np.linalg.lstsq(np.c_[np.ones(len(yv)), X], yv * 100, rcond=None)[0][1:]
+        # short labels: Synergy's own team abbreviations, from the schedule file
+        abbr = {}
+        for gm in (load('games.json') or []):
+            for side in ('homeTeam', 'awayTeam'):
+                abbr[gm[side]['id']] = gm[side].get('abbr')
+        ids = {t['team']['name']: t['team']['id'] for t in TEAMS}
+        OLIVER = {'efg': 40 / 80, 'tov': 25 / 80, 'ftr': 15 / 80}   # Oliver's 40/25/20/15, rebounding left out
+        FAC = [('efg', 'Shooting', 'eFG%'), ('tov', 'Turnovers', 'forced minus committed'), ('ftr', 'Free throws', 'attempts per FGA')]
+        top_k = FK[int(np.argmax(share))]
+        dec_rows = []
+        for key, title, sub in FAC:
+            sh = share[FK.index(key)]
+            col = 'var(--wr-us)' if key == top_k else '#c3c8d0'
+            dec_rows.append(
+                f'<div class="wr-drow"><div class="wr-dname"><b>{title}</b><span>{sub}</span></div>'
+                f'<div class="wr-dtrack"><i style="width:{100 * sh:.1f}%;background:{col}"></i>'
+                f'<em style="left:{100 * OLIVER[key]:.1f}%" data-tip="Oliver\'s weight for {title.lower()}, rescaled without rebounding: {100 * OLIVER[key]:.0f}%"></em></div>'
+                f'<div class="wr-dpct">{100 * sh:.0f}%</div></div>')
+        worth = ' / '.join(f'{raw[FK.index(k)]:.1f}' for k, *_ in FAC)
+        decides = (f'<div class="wr-dtitle">What decides the result</div>'
+                   f'<div class="wr-dsub">How much of the gap in efficiency between U SPORTS teams each battle accounts for.</div>'
+                   + ''.join(dec_rows) +
+                   f'<div class="wr-dfoot"><em></em> Oliver\'s weights (rescaled without rebounding) &middot; 1 point of edge is worth '
+                   f'{worth} points per 100 possessions</div>')
+
+        def ordinal(n):
+            return f'{n}{"th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")}'
+
+        def strip(key):
+            vals = [a['n'][key] for a in AT]
+            lo, hi = min(vals), max(vals)
+            pad = (hi - lo) * .06 or 1
+            lo, hi = lo - pad, hi + pad
+            X_ = lambda v: 10 + (v - lo) / (hi - lo) * 280
+            parts = ['<svg viewBox="0 0 300 40" class="wr-strip" role="img" aria-label="Every team, Waterloo highlighted">',
+                     '<line x1="10" x2="290" y1="16" y2="16" stroke="var(--border2)"/>']
+            if lo < 0 < hi:
+                parts.append(f'<line x1="{X_(0):.1f}" x2="{X_(0):.1f}" y1="6" y2="26" stroke="var(--text3)" stroke-dasharray="3 3"/>')
+            for a in AT:
+                if not a['us']:
+                    parts.append(f'<circle cx="{X_(a["n"][key]):.1f}" cy="16" r="3.5" fill="var(--wr-them)" opacity=".35"/>')
+            if wi is not None:
+                parts.append(f'<circle cx="{X_(AT[wi]["n"][key]):.1f}" cy="16" r="7" fill="var(--gold)" stroke="var(--ink)" stroke-width="2"/>')
+            parts.append('<text x="10" y="38" font-size="9" fill="var(--text3)">&larr; worse</text>'
+                         '<text x="290" y="38" font-size="9" text-anchor="end" fill="var(--text3)">better &rarr;</text></svg>')
+            return ''.join(parts)
+        cards = []
         if wi is not None:
             W_ = AT[wi]
-            rk = lambda key: 1 + sum(a['n'][key] > W_['n'][key] for a in AT)
-            wl_line = (f'<div class="wr-lead" style="margin-top:10px">Waterloo: net PPP {W_["net"]:+.3f} (#{arank[wi]} of {len(AT)}). '
-                       f'Shooting edge {W_["n"]["efg"]:+.1f} (#{rk("efg")}), turnover edge {W_["n"]["tov"]:+.1f} (#{rk("tov")}), '
-                       f'free-throw edge {W_["n"]["ftr"]:+.1f} (#{rk("ftr")}).</div>')
+            det = {'efg': f"shoots {W_['o']['efg']:.1f}%, allows {W_['d']['efg']:.1f}%",
+                   'tov': f"commits {W_['o']['tov']:.1f}, forces {W_['d']['tov']:.1f} per 100",
+                   'ftr': f"{W_['o']['ftr']:.0f} attempts per 100 shots, allows {W_['d']['ftr']:.0f}"}
+            for key, title, sub in FAC:
+                rank = 1 + sum(a['n'][key] > W_['n'][key] for a in AT)
+                cards.append(f'<div class="wr-fcard"><div class="wr-fhead"><span class="wr-ftitle">{title}</span>'
+                             f'<span class="wr-frank">{ordinal(rank)} of {len(AT)}</span></div>'
+                             f'<div class="wr-fwat"><b>{W_["n"][key]:+.1f}</b><span>{det[key]}</span></div>{strip(key)}</div>')
+            stand = (f'<div class="wr-dtitle">Where Waterloo stands</div>'
+                     f'<div class="wr-dsub">Waterloo\'s edge in each battle; the strip is every U SPORTS team. Overall: '
+                     f'<b>{ordinal(arank[wi])} of {len(AT)}</b> on points per possession minus points allowed.</div>' + ''.join(cards))
+        else:
+            stand = ''
         confs = sorted({a['conf'] for a in AT})
         cbtn = '<button class="toggle-btn active" data-c="">All U SPORTS</button>' + ''.join(
             f'<button class="toggle-btn" data-c="{e(c)}">{e(c)}</button>' for c in confs)
         atpts = [{'x': a['n']['tov'], 'y': a['n']['efg'], 'conf': a['conf'], 'us': a['us'], 'name': a['name'],
-                  'tip': f'{a["name"]} ({a["conf"]}): eFG edge {a["n"]["efg"]:+.1f}, turnover edge {a["n"]["tov"]:+.1f}, net PPP {a["net"]:+.3f}'}
-                 for a in AT]
+                  'ab': abbr.get(ids.get(a['name'])) or a['name'][:3].upper(), 'rank': arank[i],
+                  'tip': f'{a["name"]} ({a["conf"]}), {ordinal(arank[i])} of {len(AT)}: shooting edge {a["n"]["efg"]:+.1f}, '
+                         f'turnover edge {a["n"]["tov"]:+.1f}'}
+                 for i, a in enumerate(AT)]
         h.append(f'''<div class="section-hdr">Four factors, all U SPORTS teams <span class="wr-hdr-note">Synergy &middot; to {R["syn_date"]} &middot; {len(AT)} teams with 3+ games</span></div>
           <div class="card"><div class="card-body">
-            <div class="grid2" style="align-items:start">
-              <div><div class="wr-sub">What decides net efficiency in U SPORTS</div>
-                <div class="wr-scatter-note">Share of the difference between teams' net points per possession that each factor accounts for
-                (standardised regression across {len(AT)} teams; together they explain {100 * r2:.0f}%). A bigger share means that battle
-                decides more, not that teams have more of it.</div>{bars}{wl_line}</div>
-              <div><div class="wr-sub">Turnover edge vs shooting edge</div>
-                <div class="wr-scatter-note">Across: turnovers forced minus committed, per 100 possessions. Up: eFG% minus eFG% allowed.
-                Up and right is better at both.</div><div id="wr-at-scatter" class="wr-chart"></div></div>
-            </div>
+            <div class="wr-dgrid"><div>{decides}</div><div>{stand}</div></div>
+            <div class="wr-dtitle" style="margin-top:22px">Every team: turnover battle vs shooting battle</div>
+            <div class="wr-dsub">Each dot is a team. Up = out-shoots its opponents; right = wins the turnover battle. Hover for the team.</div>
+            <div id="wr-at-scatter" class="wr-chart"></div>
+            <div class="wr-foot">"What decides the result": a regression of each team's points per possession minus points allowed on its
+            three edges ({len(AT)} teams; together they explain {100 * r2:.0f}%). It says which battle matters most, not who has more of it.
+            Rebounding is missing because Synergy doesn't count offensive rebounds.</div>
             <div class="wr-toolbar" style="margin-top:14px"><div class="toggle-group" id="wr-at-conf">{cbtn}</div>
               <div style="display:flex;gap:8px;flex-wrap:wrap"><div class="toggle-group" id="wr-at-group">
                 <button class="toggle-btn active" data-g="all">All</button><button class="toggle-btn" data-g="off">Offense</button>
@@ -678,6 +731,87 @@ def render(R):
             rates run lower than box-score ones. Rank = net points per possession; Proj. = the rank the three factors predict.
             Conference filters only hide rows; colours and ranks are always against all U SPORTS. Data to {R["syn_date"]} (Synergy login pending refresh).</div>
           </div></div>''')
+        # ---- Waterloo vs the best: same stats side by side, like "what winners do differently" ----
+        if wi is not None:
+            def full(t):
+                o, d = t['overall']['offense'], t['overall']['defense']
+                g = o['gp']
+                fga = o['shot2Attempt'] + o['shot3Attempt']; dfga = d['shot2Attempt'] + d['shot3Attempt']
+                return {
+                    'ppp': o['pointMade'] / o['possessions'], 'dppp': d['pointMade'] / d['possessions'],
+                    'efg': 100 * (o['shot2Made'] + 1.5 * o['shot3Made']) / fga, 'defg': 100 * (d['shot2Made'] + 1.5 * d['shot3Made']) / dfga,
+                    'p2': 100 * o['shot2Made'] / o['shot2Attempt'], 'p3': 100 * o['shot3Made'] / o['shot3Attempt'],
+                    'tpar': 100 * o['shot3Attempt'] / fga, 'tpa': o['shot3Attempt'] / g, 'tpm': o['shot3Made'] / g,
+                    'fta': o['ftAttempt'] / g, 'ft': 100 * o['ftMade'] / o['ftAttempt'],
+                    'tov': 100 * o['turnover'] / o['possessions'], 'dtov': 100 * d['turnover'] / d['possessions'],
+                    'dp2': 100 * d['shot2Made'] / d['shot2Attempt'], 'dp3': 100 * d['shot3Made'] / d['shot3Attempt'],
+                    'pace': o['possessions'] / g}
+            byname = {t['team']['name']: t for t in TEAMS}
+            FULL = {a['name']: full(byname[a['name']]) for a in AT}
+            ROWS = [  # key, label, higher is better (None = style, no better/worse)
+                ('tpa', '3-point attempts per game', None), ('tpar', 'Share of shots that are threes', None),
+                ('tpm', '3-point makes per game', True), ('p3', '3-point %', True), ('p2', '2-point %', True),
+                ('fta', 'Free-throw attempts per game', True), ('ft', 'Free-throw %', True),
+                ('tov', 'Turnovers per 100 possessions', False), ('dtov', 'Turnovers forced per 100', True),
+                ('defg', 'eFG% allowed', False), ('dp2', 'Opponent 2-point %', False), ('dp3', 'Opponent 3-point %', False),
+                ('pace', 'Possessions per game', None)]
+            sds = {k: (np.std([FULL[a['name']][k] for a in AT]) or 1) for k, *_ in ROWS}
+            pct_keys = {'tpar', 'p3', 'p2', 'ft', 'defg', 'dp2', 'dp3'}
+            fmtv = lambda k, v: f'{v:.1f}%' if k in pct_keys else f'{v:.1f}'
+            rank_of = lambda k, hib: 1 + sum((FULL[a['name']][k] > FULL[TEAM][k]) if hib else (FULL[a['name']][k] < FULL[TEAM][k]) for a in AT)
+            best_all = AT[order[0]]
+            best_oua = next((AT[i] for i in order if AT[i]['conf'] == 'OUA' and not AT[i]['us']), None)
+            panels, btns = [], []
+            for idx, (lab, B) in enumerate([('U SPORTS #1', best_all), ('OUA #1', best_oua)]):
+                if B is None or B['us']:
+                    continue
+                w, b = FULL[TEAM], FULL[B['name']]
+                gaps = sorted([(abs(w[k] - b[k]) / sds[k], k) for k, _, hib in ROWS if hib is not None], reverse=True)
+                hl = {k for _, k in gaps[:2]}
+                lbl = dict((k, l_) for k, l_, _ in ROWS)
+                lead_txt = ' and '.join(f'{lbl[k].lower().replace("efg", "eFG")} ({fmtv(k, w[k])} vs {fmtv(k, b[k])})' for _, k in gaps[:2])
+                trs = []
+                for k, label, hib in ROWS:
+                    d = w[k] - b[k]
+                    rk = f'{ordinal(rank_of(k, hib))}' if hib is not None else '&ndash;'
+                    trs.append(f'<tr{" class=wr-vhl" if k in hl else ""}><td>{label}</td><td class="num">{fmtv(k, w[k])}</td>'
+                               f'<td class="num">{fmtv(k, b[k])}</td><td class="num">{d:+.1f}</td><td class="num wr-muted">{rk}</td></tr>')
+                # where the efficiency gap comes from (regression weights, per 100 possessions)
+                bi = next(i for i, a in enumerate(AT) if a['name'] == B['name'])
+                gap100 = 100 * (AT[bi]['net'] - AT[wi]['net'])
+                contrib = {k: raw[FK.index(k)] * (AT[bi]['n'][k] - AT[wi]['n'][k]) for k in FK}
+                other = gap100 - sum(contrib.values())
+                big = max(contrib, key=lambda k: contrib[k])
+                names_ = {'efg': 'shooting', 'tov': 'turnovers', 'ftr': 'free throws'}
+                split = ' &middot; '.join(f'{names_[k]} {contrib[k]:+.1f}' for k in FK) + f' &middot; other {other:+.1f}'
+                short_b = re.sub(r'\s*\(.*?\)', '', B['name'])
+                cards_v = [
+                    ('Where the gap comes from', f'{gap100:+.1f}',
+                     f'points per 100 possessions separate {e(short_b)} from Waterloo (net efficiency). Mostly {names_[big]}: {split}.'),
+                    ('Shooting', f'{w["efg"]:.0f}% vs {b["efg"]:.0f}%',
+                     f'eFG%, Waterloo vs {e(short_b)}. On twos {w["p2"]:.0f}% vs {b["p2"]:.0f}%, on threes {w["p3"]:.0f}% vs {b["p3"]:.0f}%.'),
+                    ('Ball security', f'{w["tov"]:.0f} vs {b["tov"]:.0f}',
+                     f'turnovers per 100 possessions. Forced: {w["dtov"]:.0f} vs {b["dtov"]:.0f}.'),
+                    ('Defense', f'{w["defg"]:.0f}% vs {b["defg"]:.0f}%',
+                     f'eFG% allowed. Opponents shoot {w["dp2"]:.0f}% vs {b["dp2"]:.0f}% on twos, {w["dp3"]:.0f}% vs {b["dp3"]:.0f}% on threes.')]
+                cards_h = ''.join(f'<div class="wr-vcard"><div class="wr-vk">{t_}</div><div class="wr-vbig">{v_}</div><div class="wr-vtx">{x_}</div></div>'
+                                  for t_, v_, x_ in cards_v)
+                panels.append(f'''<div class="wr-vpanel" data-vs="{idx}"{'' if not panels else ' hidden'}>
+                  <div class="wr-vgrid"><div class="wr-vbox"><div class="wr-dtitle" style="font-size:17px">Waterloo vs {e(short_b)}</div>
+                    <div class="wr-lead" style="font-size:14px;margin:6px 0 4px">The biggest gaps are <b>{lead_txt}</b>.</div>
+                    <div class="wr-dsub">{e(B["name"])} ({e(B["conf"])}) is {ordinal(arank[bi])} in U SPORTS; Waterloo is {ordinal(arank[wi])}.
+                    Highlighted: the two biggest gaps, measured against how much teams usually differ on that stat.</div>
+                    <table class="wr-vtbl"><thead><tr><th></th><th class="num">Waterloo</th><th class="num">{e(short_b)}</th>
+                    <th class="num">Gap</th><th class="num">Waterloo rank</th></tr></thead><tbody>{"".join(trs)}</tbody></table>
+                    <div class="wr-foot">Synergy, games to {R["syn_date"]} (Waterloo {AT[wi]["gp"]} games, {e(short_b)} {B["gp"]}). Rank is of {len(AT)} teams, 1 = best; style rows (how many threes, pace) aren't ranked.</div></div>
+                  <div class="wr-vcards">{cards_h}</div></div></div>''')
+                btns.append(f'<button class="toggle-btn{" active" if len(btns) == 0 else ""}" data-vs="{idx}">vs {lab}: {e(short_b)}</button>')
+            h.append(f'''<div class="section-hdr">Waterloo vs the best</div>
+              <div class="card"><div class="card-body">
+                <div class="wr-dtitle">What the best team does differently</div>
+                <div class="wr-dsub">The same stats side by side, Waterloo against the top team. Pick the comparison:</div>
+                <div class="toggle-group" id="wr-vs" style="margin-bottom:14px;display:inline-flex">{"".join(btns)}</div>{"".join(panels)}
+              </div></div>''')
         h.append('<script type="application/json" id="wr-at-data">' + json.dumps(atpts, separators=(',', ':')).replace('</', '<\\/') + '</script>')
 
     # wins vs losses + where the points come from
@@ -957,6 +1091,38 @@ td .wr-good:only-child,td .wr-bad:only-child{font-size:inherit}
 .wr-s3{background:#f6d35a}.wr-s4{background:#e0b400;color:#111}.wr-s5{background:#c99a00;color:#111}
 .wr-arch td.wr-ac.wr-a-max{outline:2px solid var(--ink);outline-offset:-2px;font-weight:800}
 .wr-arole-dim{background:var(--bg4);color:var(--text2)}
+.wr-dgrid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:32px}
+@media(max-width:900px){.wr-dgrid{grid-template-columns:1fr}}
+.wr-dtitle{font-size:20px;font-weight:900;letter-spacing:-.3px;text-transform:uppercase;color:var(--text)}
+.wr-dsub{font-size:13px;color:var(--text2);margin:4px 0 12px;line-height:1.45}
+.wr-drow{display:grid;grid-template-columns:130px 1fr 64px;align-items:center;gap:14px;padding:12px 0;border-bottom:1px solid var(--border)}
+.wr-dname b{display:block;font-size:14.5px;color:var(--text)}.wr-dname span{font-size:11.5px;color:var(--text2)}
+.wr-dtrack{position:relative;height:26px;border:1px solid var(--border);border-radius:6px;background:var(--bg2)}
+.wr-dtrack i{position:absolute;left:0;top:0;bottom:0;border-radius:5px}
+.wr-dtrack em{position:absolute;top:-5px;bottom:-5px;width:2px;background:var(--text2);margin-left:-1px}
+.wr-dpct{font-size:26px;font-weight:900;text-align:right;color:var(--text);font-variant-numeric:tabular-nums}
+.wr-dfoot{font-size:11.5px;color:var(--text2);margin-top:10px;display:flex;align-items:center;gap:6px}
+.wr-dfoot em{display:inline-block;width:2px;height:12px;background:var(--text2)}
+.wr-fcard{border:1px solid var(--border);border-radius:8px;padding:10px 12px 6px;margin-bottom:10px;background:var(--bg2)}
+.wr-fhead{display:flex;justify-content:space-between;align-items:baseline}
+.wr-ftitle{font-size:14px;font-weight:800;color:var(--text)}.wr-frank{font-size:12px;font-weight:700;color:var(--text2)}
+.wr-fwat{display:flex;align-items:baseline;gap:10px;margin-top:2px}.wr-fwat>b{font-size:22px;font-weight:900;color:var(--text)}
+.wr-fwat span{font-size:12px;color:var(--text2)}
+.wr-strip{width:100%;height:auto;display:block;margin-top:4px;max-height:52px}
+.wr-vgrid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:18px;align-items:start}
+@media(max-width:1000px){.wr-vgrid{grid-template-columns:1fr}}
+.wr-vbox{background:var(--bg3);border-radius:12px;padding:16px 18px}
+.wr-vtbl{width:100%;border-collapse:collapse;font-size:13px}
+.wr-vtbl th{font-size:11px;font-weight:600;color:var(--text2);padding:6px 8px;text-align:left;vertical-align:bottom}
+.wr-vtbl td{padding:8px;border-top:1px solid var(--border);font-variant-numeric:tabular-nums}
+.wr-vtbl .num{text-align:right}
+.wr-vtbl tr.wr-vhl td{color:#8a6b00;font-weight:800}
+.wr-vcards{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:600px){.wr-vcards{grid-template-columns:1fr}}
+.wr-vcard{background:var(--bg3);border-radius:12px;padding:14px 16px}
+.wr-vk{font-size:11px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:var(--text2)}
+.wr-vbig{font-size:28px;font-weight:900;color:var(--text);margin:6px 0 4px;letter-spacing:-.5px}
+.wr-vtx{font-size:12.5px;color:var(--text2);line-height:1.45}
 </style>'''
 
 JS = r'''<script id="wr-js">
@@ -1147,21 +1313,42 @@ tg('wr-at-group','data-g',function(g){var t=document.getElementById('wr-at');t.c
 tg('wr-at-mode','data-m',function(m){document.querySelectorAll('#wr-at td[data-v]').forEach(function(td){td.textContent=td.getAttribute(m==='z'?'data-z':'data-v');});});
 var atConf='';
 function drawAT(){var box=document.getElementById('wr-at-scatter');if(!box)return;
-  var P=JSON.parse(document.getElementById('wr-at-data').textContent),W=box.clientWidth||400,H=300,l=40,r=14,top=14,bot=34;box.innerHTML='';
-  var svg=el('svg',{width:W,height:H,role:'img','aria-label':'Turnover edge vs shooting edge, all U SPORTS teams'},box);
-  var xm=Math.max.apply(null,P.map(function(p){return Math.abs(p.x);}))*1.12,ym=Math.max.apply(null,P.map(function(p){return Math.abs(p.y);}))*1.12;
+  var P=JSON.parse(document.getElementById('wr-at-data').textContent),W=box.clientWidth||900,H=400,l=58,r=16,top=34,bot=46;box.innerHTML='';
+  var svg=el('svg',{width:W,height:H,role:'img','aria-label':'Turnover battle vs shooting battle, every U SPORTS team'},box);
+  var xm=Math.max.apply(null,P.map(function(p){return Math.abs(p.x);}))*1.1,ym=Math.max.apply(null,P.map(function(p){return Math.abs(p.y);}))*1.1;
   var x=function(v){return l+(v+xm)/(2*xm)*(W-l-r);},y=function(v){return top+(ym-v)/(2*ym)*(H-top-bot);};
+  el('rect',{x:x(0),y:top,width:W-r-x(0),height:y(0)-top,fill:'rgba(255,209,0,.08)'},svg);
   el('line',{x1:x(0),x2:x(0),y1:top,y2:H-bot,stroke:'var(--border2)','stroke-dasharray':'4 4'},svg);
   el('line',{x1:l,x2:W-r,y1:y(0),y2:y(0),stroke:'var(--border2)','stroke-dasharray':'4 4'},svg);
   var tx=xm>12?5:2;for(var v=-Math.floor(xm/tx)*tx;v<=xm;v+=tx)txt(svg,x(v),H-bot+14,(v>0?'+':'')+v,{'text-anchor':'middle','font-size':10,fill:'var(--text3)'});
-  var ty=ym>12?5:2;for(v=-Math.floor(ym/ty)*ty;v<=ym;v+=ty)txt(svg,l-6,y(v)+3,(v>0?'+':'')+v,{'text-anchor':'end','font-size':10,fill:'var(--text3)'});
-  txt(svg,(l+W-r)/2,H-3,'Turnover edge (per 100 possessions)',{'text-anchor':'middle','font-size':10.5,'font-weight':600});
-  txt(svg,W-r,top+8,'BETTER AT BOTH',{'text-anchor':'end','font-size':9,'font-weight':700,fill:'var(--text3)'});
-  P.slice().sort(function(a,b){return a.us-b.us;}).forEach(function(p){var on=!atConf||p.conf===atConf;
-    var c=el('circle',{cx:x(p.x),cy:y(p.y),r:p.us?8:5,fill:p.us?'var(--gold)':(on?'var(--wr-them)':'var(--border2)'),stroke:p.us?'var(--ink)':'var(--bg2)','stroke-width':p.us?2:1.5,opacity:on||p.us?1:.6},svg);
+  var ty=ym>12?5:2;for(v=-Math.floor(ym/ty)*ty;v<=ym;v+=ty)txt(svg,l-8,y(v)+3,(v>0?'+':'')+v,{'text-anchor':'end','font-size':10,fill:'var(--text3)'});
+  txt(svg,x(0),H-8,'← loses the turnover battle  ·  wins it →  (per 100 possessions)',{'text-anchor':'middle','font-size':11,'font-weight':700,fill:'var(--text2)'});
+  txt(svg,0,0,'← out-shot  ·  out-shoots opponents →  (eFG%)',{'text-anchor':'middle','font-size':11,'font-weight':700,fill:'var(--text2)',transform:'translate(16,'+y(0)+') rotate(-90)'});
+  var q={'font-size':10,'font-weight':800,'letter-spacing':'1',fill:'var(--text3)'};
+  txt(svg,W-r-6,top+14,'BETTER AT BOTH',Object.assign({'text-anchor':'end'},q));txt(svg,l+6,top+14,'SHOOTS BETTER, LOSES THE BALL',q);
+  txt(svg,W-r-6,H-bot-8,'WINS THE BALL, SHOOTS WORSE',Object.assign({'text-anchor':'end'},q));txt(svg,l+6,H-bot-8,'WORSE AT BOTH',q);
+  var placed=[];
+  P.slice().sort(function(a,b){return (a.us-b.us)||((a.conf==='OUA')-(b.conf==='OUA'));}).forEach(function(p){var on=!atConf||p.conf===atConf,oua=p.conf==='OUA';
+    var c=el('circle',{cx:x(p.x),cy:y(p.y),r:p.us?9:5.5,fill:p.us?'var(--gold)':(oua?'var(--wr-them)':'#b8c0cc'),stroke:p.us?'var(--ink)':'var(--bg2)','stroke-width':p.us?2.5:1.5,opacity:on||p.us?1:.25},svg);
     c.addEventListener('mousemove',function(ev){showTip(esc(p.tip),ev.clientX,ev.clientY);});c.addEventListener('mouseleave',hideTip);
-    if(p.us)txt(svg,x(p.x)+11,y(p.y)+4,'Waterloo',{'font-size':11,'font-weight':800,fill:'var(--text)'});});
+    placed.push([x(p.x)-6,y(p.y)-6,x(p.x)+6,y(p.y)+6]);});
+  var want=P.filter(function(p){return p.us;}).concat(P.filter(function(p){return !p.us&&(atConf?p.conf===atConf:p.conf==='OUA');}),
+    P.filter(function(p){return !p.us&&!atConf&&p.conf!=='OUA'&&p.rank<=5;}));
+  want.forEach(function(p){var cx=x(p.x),cy=y(p.y),lab=p.us?'Waterloo':p.ab,w=lab.length*(p.us?7.4:6.3),
+    cand=[[cx+(p.us?12:8),cy+4,'start'],[cx-(p.us?12:8),cy+4,'end'],[cx,cy-(p.us?13:9),'middle'],[cx,cy+(p.us?22:17),'middle']];
+    for(var i=0;i<cand.length;i++){var c=cand[i],x0=c[2]==='start'?c[0]:c[2]==='end'?c[0]-w:c[0]-w/2,bb=[x0,c[1]-9,x0+w,c[1]+2];
+      if(bb[0]<l||bb[2]>W-r)continue;
+      if(!placed.some(function(q){return !(bb[2]<q[0]||bb[0]>q[2]||bb[3]<q[1]||bb[1]>q[3]);})){placed.push(bb);
+        txt(svg,c[0],c[1],lab,{'text-anchor':c[2],'font-size':p.us?12:10,'font-weight':p.us?800:600,fill:p.us?'var(--text)':'var(--text2)'});return;}}});
+  var lg=el('g',{},svg),lx=l+6,ly=12;
+  el('circle',{cx:lx+4,cy:ly,r:5,fill:'var(--wr-them)'},lg);txt(lg,lx+13,ly+4,'OUA',{'font-size':10.5});
+  el('circle',{cx:lx+52,cy:ly,r:5,fill:'#b8c0cc'},lg);txt(lg,lx+61,ly+4,'other conferences',{'font-size':10.5});
+  el('circle',{cx:lx+172,cy:ly,r:6,fill:'var(--gold)',stroke:'var(--ink)','stroke-width':2},lg);txt(lg,lx+182,ly+4,'Waterloo',{'font-size':10.5,'font-weight':700});
 }
+// ---- vs the best toggle ----
+document.querySelectorAll('#wr-vs .toggle-btn').forEach(function(b){b.addEventListener('click',function(){
+  document.querySelectorAll('#wr-vs .toggle-btn').forEach(function(x){x.classList.remove('active');});b.classList.add('active');
+  document.querySelectorAll('.wr-vpanel').forEach(function(p){p.hidden=p.getAttribute('data-vs')!==b.getAttribute('data-vs');});});});
 // ---- heatmap toggles + row click ----
 document.querySelectorAll('#wr-ff-group .toggle-btn').forEach(function(b){b.addEventListener('click',function(){
   document.querySelectorAll('#wr-ff-group .toggle-btn').forEach(function(x){x.classList.remove('active');});b.classList.add('active');

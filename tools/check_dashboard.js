@@ -48,6 +48,9 @@ try{
  F(document.querySelectorAll('#wr-at tr.wr-us-row').length===1,'Waterloo row missing in all-teams table');
  var np=at.map(function(tr){return parseFloat(tr.cells[10].innerText);});F(np.every(function(v,i){return !i||v<=np[i-1];}),'all-teams not sorted by net PPP');
  F(document.querySelector('#wr-at-scatter svg'),'all-teams scatter did not draw');
+ // vs the best: one visible panel, toggle switches it, Waterloo column is Waterloo's
+ var vp=document.querySelectorAll('.wr-vpanel');F(vp.length>=1&&[].filter.call(vp,function(p){return !p.hidden;}).length===1,'vs-best panels visible');
+ var vb=document.querySelectorAll('#wr-vs .toggle-btn');if(vb.length>1){vb[1].click();F(!vp[1].hidden&&vp[0].hidden,'vs-best toggle');vb[0].click();}
  showTab('overview',document.querySelectorAll('.nav-btn')[1]);
  F(qb.style.display!=='none','conference bar hidden on Overview');
  showTab('waterloo',document.getElementById('wr-nav'));
