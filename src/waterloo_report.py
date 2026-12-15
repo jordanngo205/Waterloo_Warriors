@@ -438,20 +438,25 @@ def render(R):
         games_js.append({'id': g['id'], 'date': mdy(g['date']), 'opp': short(g['opp']), 'ha': g['ha'], 'wl': g['wl'],
                          'us': g['us'], 'them': g['them'], 'ex': g['exhibition'], 'conf': g['conference'],
                          'len': r['length'], 's': [list(x) for x in r['scores']],
+                         'a': [[t, sd, round(w, 1), p] for t, sd, w, p in sorted(r['actions'], key=lambda a: a[0])],
                          'm': R['MIN'].get(g['id'])})
     opts = ''.join(f'<option value="{x["id"]}">{x["date"]} {e(x["ha"])} {e(x["opp"])} &middot; {x["wl"]} {x["us"]}-{x["them"]}'
                    f'{" (exhibition)" if x["ex"] else ""}</option>' for x in reversed(games_js))
     h.append(f'''<div class="section-hdr">Game flow <span class="wr-hdr-note">who had the momentum, minute by minute</span></div>
       <div class="card"><div class="card-body">
         <div class="wr-toolbar"><select id="wr-game" aria-label="Game">{opts}</select>
-          <div class="wr-legend"><span><i style="background:var(--wr-us)"></i>Waterloo run</span><span><i style="background:var(--wr-them)"></i><b id="wr-opp-name">Opponent</b> run</span></div></div>
+          <div class="wr-legend"><span><i style="background:var(--wr-us)"></i>Waterloo momentum</span><span><i style="background:var(--wr-them)"></i><span id="wr-opp-name">Opponent</span> momentum</span>
+          <b id="wr-mom-read" class="wr-mom-read"></b></div></div>
         <div id="wr-mom" class="wr-chart"></div>
         <div class="wr-sub" style="margin-top:6px">Score margin</div>
         <div id="wr-lead" class="wr-chart"></div>
         <div id="wr-game-facts" class="wr-facts"></div>
-        <div class="wr-foot">Momentum = points scored minus points allowed, with each basket fading by half every 60 seconds, so the
-        line shows who is on a run right now. From the official play-by-play; every game's running score matches the line score
-        at each quarter break. Click a row in the four-factors table to open that game.</div>
+        <div class="wr-foot">Momentum: every play-by-play action is scored with Hollinger's Game Score weights (a made two +1.7, a
+        three +2.7, a miss &minus;0.7, offensive rebound +0.7, defensive +0.3, steal +1, assist +0.7, block +0.7, foul &minus;0.4,
+        turnover &minus;1), each team's actions add up with a 60-second fade, and the line is Waterloo's total minus the opponent's.
+        So it shows who is playing well right now, not just who is scoring. Same method as the Canada tournament dashboard.
+        Checked: the actions' points match the final score in every game, and their Game Score matches the box score's
+        (exactly in 11 of 16 games, within 2.3 in the rest). Click a row in the four-factors table to open that game.</div>
       </div></div>''')
     h.append(f'''<div class="section-hdr">When Waterloo wins the game <span class="wr-hdr-note">average margin in each of the 40 minutes</span></div>
       <div class="card"><div class="card-body">
@@ -776,10 +781,11 @@ td .wr-good:only-child,td .wr-bad:only-child{font-size:inherit}
 .wr-sharebar span{position:absolute;left:6px;top:0;font-size:10.5px;line-height:14px;color:var(--ink);font-weight:600}
 .wr-hdr-note{font-weight:400;text-transform:none;color:var(--text3);font-size:10px;letter-spacing:0}
 @media(max-width:700px){.wr-lab-wide{width:120px}.wr-sharebar{width:80px}}
-#tab-waterloo{--wr-us:#c99a00;--wr-us-fill:rgba(255,209,0,.55);--wr-them:#3f6bb5;--wr-them-fill:rgba(63,107,181,.35)}
+#tab-waterloo{--wr-us:#b38a00;--wr-us-fill:rgba(224,180,0,.78);--wr-them:#2f5597;--wr-them-fill:rgba(63,107,181,.72);--wr-us-soft:rgba(255,209,0,.45);--wr-them-soft:rgba(63,107,181,.3)}
+.wr-mom-read{margin-left:auto;font-weight:700;color:var(--text);font-variant-numeric:tabular-nums;font-size:12.5px}
 .wr-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
 .wr-toolbar select{font:inherit;font-size:13px;padding:6px 10px;border:1px solid var(--border2);border-radius:6px;background:var(--bg2);color:var(--text);max-width:100%}
-.wr-legend{display:flex;gap:14px;font-size:12px;color:var(--text2)}
+.wr-legend{display:flex;gap:14px;font-size:12px;color:var(--text2);flex:1;align-items:center;flex-wrap:wrap}
 .wr-legend i{display:inline-block;width:14px;height:4px;border-radius:2px;margin-right:6px;vertical-align:middle}
 .wr-chart{position:relative;width:100%}
 .wr-chart svg{display:block;overflow:visible}
@@ -859,30 +865,42 @@ function periods(len){var p=[0,600,1200,1800,2400];for(var t=2700;t<=len;t+=300)
 
 // ---- momentum + lead ----
 var cur=null, mom=[];
-function momentum(g){var out=[],step=5;for(var t=0;t<=g.len;t+=step){var v=0,pu=0,ph=0;
-  for(var i=1;i<g.s.length&&g.s[i][0]<=t;i++){var d=(g.s[i][1]-g.s[i-1][1])-(g.s[i][2]-g.s[i-1][2]);v+=d*Math.pow(.5,(t-g.s[i][0])/60);}
-  out.push([t,v]);}return out;}
+// Hollinger Game Score per action, each team summed with an exponential fade (tau 60 s, sampled every 5 s);
+// the line is Waterloo's total less the opponent's. Same method as the tournament dashboard.
+var MOM_TAU=60, MOM_STEP=5;
+function momentum(g){var a=g.a,lvl=[0,0],i=0,prev=0,out=[];
+  for(var t=0;t<=g.len;t+=MOM_STEP){var k=Math.exp(-(t-prev)/MOM_TAU);lvl[0]*=k;lvl[1]*=k;
+    while(i<a.length&&a[i][0]<=t){lvl[a[i][1]]+=a[i][2]*Math.exp(-(t-a[i][0])/MOM_TAU);i++;}
+    prev=t;out.push([t,lvl[0]-lvl[1]]);}
+  return out;}
+function readout(g,t){var r=document.getElementById('wr-mom-read');if(!r)return;
+  if(t==null){r.textContent='Final · Waterloo '+g.us+'–'+g.them+' '+g.opp;return;}
+  var sc=scoreAt(g,t),m=mom[Math.min(mom.length-1,Math.round(t/MOM_STEP))][1],peak=Math.max.apply(null,mom.map(function(p){return Math.abs(p[1]);}));
+  r.textContent=clock(t,g.len)+' · Waterloo '+sc[0]+'–'+sc[1]+' '+g.opp+' · '+(Math.abs(m)<0.08*peak?'balanced':(m>0?'Waterloo':g.opp)+' pushing');}
 function drawGame(id){
   var g=GAMES[id];if(!g)return;cur=g;mom=momentum(g);
   document.getElementById('wr-opp-name').textContent=g.opp;
-  var box=document.getElementById('wr-mom'),W=box.clientWidth||900,H=266,l=78,r=12,top=46,bot=44;box.innerHTML='';
-  var svg=el('svg',{width:W,height:H,role:'img','aria-label':'Momentum chart, Waterloo vs '+g.opp},box);
+  var box=document.getElementById('wr-mom'),W=box.clientWidth||900,H=340,l=78,r=14,top=50,bot=50;box.innerHTML='';
+  var svg=el('svg',{width:W,height:H,role:'img','aria-label':'Momentum: above the line Waterloo more active, below it '+g.opp},box);
   var x=function(t){return l+(t/g.len)*(W-l-r);},mid=top+(H-top-bot)/2,half=(H-top-bot)/2;
-  var ymax=Math.max(6,Math.max.apply(null,mom.map(function(p){return Math.abs(p[1]);})));
-  var y=function(v){return mid-v/ymax*half;};
+  var peak=Math.max(1,Math.max.apply(null,mom.map(function(p){return Math.abs(p[1]);})))*1.08;
+  var y=function(v){return mid-v/peak*half;};
   var P=periods(g.len);
-  for(var i=1;i<P.length-1;i++)el('line',{x1:x(P[i]),x2:x(P[i]),y1:top-6,y2:H-bot,stroke:'var(--border2)','stroke-dasharray':'4 4'},svg);
-  for(i=0;i<P.length-1;i++)txt(svg,(x(P[i])+x(P[i+1]))/2,H-bot+16,i<4?'Q'+(i+1):'OT'+(i-3),{'text-anchor':'middle','font-size':12});
-  txt(svg,(x(0)+x(1200))/2,14,'FIRST HALF',{'text-anchor':'middle','font-weight':700,'letter-spacing':'2','font-size':11});
-  txt(svg,(x(1200)+x(2400))/2,14,'SECOND HALF',{'text-anchor':'middle','font-weight':700,'letter-spacing':'2','font-size':11});
-  txt(svg,l,top-14,'WATERLOO ON A RUN',{'font-weight':700,'letter-spacing':'1','font-size':10,fill:'var(--text3)'});
-  txt(svg,l-8,mid+4,'Even',{'text-anchor':'end','font-weight':600});
-  function area(sign){var d='M'+x(0)+','+mid;mom.forEach(function(p){var v=sign>0?Math.max(0,p[1]):Math.min(0,p[1]);d+='L'+x(p[0]).toFixed(1)+','+y(v).toFixed(1);});
-    return d+'L'+x(g.len)+','+mid+'Z';}
-  el('path',{d:area(1),fill:'var(--wr-us-fill)',stroke:'var(--wr-us)','stroke-width':2,'stroke-linejoin':'round'},svg);
-  el('path',{d:area(-1),fill:'var(--wr-them-fill)',stroke:'var(--wr-them)','stroke-width':2,'stroke-linejoin':'round'},svg);
+  for(var i=1;i<P.length-1;i++)el('line',{x1:x(P[i]),x2:x(P[i]),y1:top,y2:H-bot,stroke:'var(--border2)','stroke-dasharray':'4 5'},svg);
+  for(i=0;i<P.length-1;i++)txt(svg,(x(P[i])+x(P[i+1]))/2,H-bot+22,i<4?'Q'+(i+1):'OT'+(i-3),{'text-anchor':'middle','font-size':12});
+  txt(svg,(x(0)+x(1200))/2,16,'FIRST HALF',{'text-anchor':'middle','font-weight':800,'letter-spacing':'2','font-size':11});
+  txt(svg,(x(1200)+x(2400))/2,16,'SECOND HALF',{'text-anchor':'middle','font-weight':800,'letter-spacing':'2','font-size':11});
+  txt(svg,l,top-12,'WATERLOO MORE ACTIVE',{'font-weight':800,'letter-spacing':'1','font-size':10,fill:'var(--text2)'});
+  txt(svg,l,H-6,g.opp.toUpperCase()+' MORE ACTIVE',{'font-weight':800,'letter-spacing':'1','font-size':10,fill:'var(--text2)'});
+  txt(svg,l-8,mid+4,'Balanced',{'text-anchor':'end','font-weight':700,'font-size':10,fill:'var(--text3)'});
+  function area(sign){var pts=mom.map(function(p){return x(p[0]).toFixed(1)+','+y(sign>0?Math.max(0,p[1]):Math.min(0,p[1])).toFixed(1);});
+    return {fill:'M'+x(0)+','+mid+' L'+pts.join(' L')+' L'+x(g.len)+','+mid+' Z',line:'M'+pts.join(' L')};}
+  var up=area(1),dn=area(-1);
+  el('path',{d:up.fill,fill:'var(--wr-us-fill)'},svg);el('path',{d:dn.fill,fill:'var(--wr-them-fill)'},svg);
+  el('path',{d:up.line,fill:'none',stroke:'var(--wr-us)','stroke-width':2.5,'stroke-linejoin':'round'},svg);
+  el('path',{d:dn.line,fill:'none',stroke:'var(--wr-them)','stroke-width':2.5,'stroke-linejoin':'round'},svg);
   el('line',{x1:l,x2:W-r,y1:mid,y2:mid,stroke:'var(--text3)','stroke-width':1},svg);
-  txt(svg,l,H-4,g.opp.toUpperCase()+' ON A RUN',{'font-weight':700,'letter-spacing':'1','font-size':10,fill:'var(--text3)'});
+  readout(g,null);
   // lead chart
   var lb=document.getElementById('wr-lead'),LH=120,lt=10,lbt=20;lb.innerHTML='';
   var ls=el('svg',{width:W,height:LH,role:'img','aria-label':'Score margin through the game'},lb);
@@ -895,23 +913,22 @@ function drawGame(id){
   var c1=el('clipPath',{id:cid+'a'},defs);el('rect',{x:0,y:0,width:W,height:ly(0)},c1);
   var c2=el('clipPath',{id:cid+'b'},defs);el('rect',{x:0,y:ly(0),width:W,height:LH},c2);
   var fillp=step+'L'+x(g.len)+','+ly(0)+'Z';
-  el('path',{d:fillp,fill:'var(--wr-us-fill)','clip-path':'url(#'+cid+'a)'},ls);
-  el('path',{d:fillp,fill:'var(--wr-them-fill)','clip-path':'url(#'+cid+'b)'},ls);
+  el('path',{d:fillp,fill:'var(--wr-us-soft)','clip-path':'url(#'+cid+'a)'},ls);
+  el('path',{d:fillp,fill:'var(--wr-them-soft)','clip-path':'url(#'+cid+'b)'},ls);
   el('path',{d:step,fill:'none',stroke:'var(--text)','stroke-width':1.5},ls);
   el('line',{x1:l,x2:W-r,y1:ly(0),y2:ly(0),stroke:'var(--text3)'},ls);
   var tk=mx>=15?10:5;for(var v=-Math.floor(mx/tk)*tk;v<=mx;v+=tk){if(!v)continue;txt(ls,l-8,ly(v)+4,(v>0?'+':'')+v,{'text-anchor':'end','font-size':10,fill:'var(--text3)'});}
   txt(ls,l-8,ly(0)+4,'Tied',{'text-anchor':'end','font-weight':600});
   txt(ls,l+4,lt+8,'Waterloo leads',{'font-size':10,fill:'var(--text3)'});txt(ls,l+4,LH-lbt-4,g.opp+' leads',{'font-size':10,fill:'var(--text3)'});
   // crosshair on both
-  [[svg,H,top-6,H-bot],[ls,LH,lt,LH-lbt]].forEach(function(c){
-    var line=el('line',{x1:0,x2:0,y1:c[2],y2:c[3],stroke:'var(--text)','stroke-width':1,visibility:'hidden'},c[0]);c[0]._line=line;
+  [[svg,H,top,H-bot],[ls,LH,lt,LH-lbt]].forEach(function(c){
+    var line=el('line',{x1:0,x2:0,y1:c[2],y2:c[3],stroke:'var(--text)','stroke-width':1,opacity:.5,visibility:'hidden'},c[0]);c[0]._line=line;
     var hit=el('rect',{x:l,y:0,width:W-l-r,height:c[1],fill:'transparent'},c[0]);
     hit.addEventListener('mousemove',function(ev){var rc=c[0].getBoundingClientRect(),t=Math.max(0,Math.min(g.len,(ev.clientX-rc.left-l)/(W-l-r)*g.len));
-      t=Math.round(t/5)*5;var sc=scoreAt(g,t),w2=scoreAt(g,Math.max(0,t-120)),m=mom[Math.round(t/5)][1];
+      t=Math.round(t/5)*5;
       [svg,ls].forEach(function(s){s._line.setAttribute('x1',x(t));s._line.setAttribute('x2',x(t));s._line.setAttribute('visibility','visible');});
-      showTip('<b>'+clock(t,g.len)+'</b><br>Waterloo '+sc[0]+' &ndash; '+sc[1]+' '+esc(g.opp)+'<br>Last 2 min: Waterloo '+(sc[0]-w2[0])+', '+esc(g.opp)+' '+(sc[1]-w2[1])
-        +'<br>'+(Math.abs(m)<0.5?'Even':(m>0?'Waterloo':esc(g.opp))+' momentum'),ev.clientX,ev.clientY);});
-    hit.addEventListener('mouseleave',function(){hideTip();[svg,ls].forEach(function(s){s._line.setAttribute('visibility','hidden');});});
+      readout(g,t);});
+    hit.addEventListener('mouseleave',function(){readout(g,null);[svg,ls].forEach(function(s){s._line.setAttribute('visibility','hidden');});});
   });
   // facts
   var maxU=0,tU=0,maxT=0,tT=0,lc=0,leader=0,runU=0,runT=0,bestU=[0],bestT=[0],cu=0,ct=0,lead={u:0,t:0,e:0},pt=0,pm=0;

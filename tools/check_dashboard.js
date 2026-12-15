@@ -20,6 +20,7 @@ try{
  // charts drew, and agree with the box scores
  ['wr-mom','wr-lead','wr-min','wr-scatter'].forEach(function(id){F(document.querySelector('#'+id+' svg'),'chart did not draw: '+id);});
  var WD=JSON.parse(document.getElementById('wr-data').textContent);
+ WD.games.forEach(function(g){var ap=[0,0];g.a.forEach(function(x){ap[x[1]]+=x[3];});F(ap[0]===g.us&&ap[1]===g.them,'momentum actions add to '+ap.join('-')+' vs '+g.us+'-'+g.them+' '+g.opp);});
  WD.games.forEach(function(g){var last=g.s[g.s.length-1];F(last[1]===g.us&&last[2]===g.them,'play-by-play final '+last[1]+'-'+last[2]+' vs '+g.us+'-'+g.them+' '+g.opp);
    if(g.m){var a=g.m[0].reduce(function(x,y){return x+y;},0),b=g.m[1].reduce(function(x,y){return x+y;},0);F(a===g.us&&b===g.them,'minute bins '+a+'-'+b+' vs '+g.us+'-'+g.them+' '+g.opp);}});
  var reg=WD.games.filter(function(g){return !g.ex&&g.m;}), net=0; reg.forEach(function(g){net+=g.us-g.them;});
