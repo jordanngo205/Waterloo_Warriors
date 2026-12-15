@@ -1180,7 +1180,7 @@ drawAll();
 
 
 def inject(page, body):
-    page = re.sub(r'<style id="wr-css">.*?</style>|<script id="wr-js">.*?</script>|'
+    page = re.sub(r'<link id="wr-icon"[^>]*>|<style id="wr-css">.*?</style>|<script id="wr-js">.*?</script>|'
                   r'<!-- WATERLOO -->.*?<!-- /WATERLOO -->|<button class="nav-btn[^"]*" id="wr-nav".*?</button>',
                   '', page, flags=re.S)                         # idempotent: drop any earlier copy
     nav = '<button class="nav-btn active" id="wr-nav" onclick="showTab(\'waterloo\',this)">&#9733; Waterloo Report</button>\n  '
@@ -1189,7 +1189,10 @@ def inject(page, body):
     page = re.sub(r'<div class="tab(?: active)?" id="tab-overview">', '<div class="tab" id="tab-overview">', page, count=1)
     tab = f'<!-- WATERLOO -->\n<div class="tab active" id="tab-waterloo">\n{body}\n</div>\n<!-- /WATERLOO -->\n\n'
     page = page.replace('<!-- OVERVIEW -->', tab + '<!-- OVERVIEW -->', 1)
-    page = page.replace('</head>', CSS + '\n</head>', 1)
+    import base64
+    icon = base64.b64encode((ROOT / 'assets' / 'warriors_logo.svg').read_bytes()).decode()
+    page = page.replace('</head>', f'<link id="wr-icon" rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,{icon}">\n'
+                        + CSS + '\n</head>', 1)
     page = page.replace('</body>', JS + '\n</body>', 1)
     for needle in ('id="wr-nav"', 'id="tab-waterloo"', 'id="wr-css"', 'id="wr-js"'):
         assert page.count(needle) == 1, f'injection failed: {needle}'
