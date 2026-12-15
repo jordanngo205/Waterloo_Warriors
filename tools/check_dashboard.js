@@ -7,7 +7,7 @@ try{
  var wt=document.getElementById('tab-waterloo'), qb=document.querySelector('.qual-bar');
  F(wt && wt.classList.contains('active'),'Waterloo Report is not the default tab');
  F(qb.style.display==='none','conference bar visible on Waterloo Report');
- var rows=[].slice.call(wt.querySelectorAll('.wr-val-wide')).map(function(x){return x.innerText.trim();});
+ var rows=[].slice.call(wt.querySelectorAll('#wr-heat tr.wr-hrow')).map(function(x){return x.getAttribute('data-wl')+' '+x.getAttribute('data-score');});
  var w=rows.filter(function(r){return r[0]==='W';}).length, l=rows.filter(function(r){return r[0]==='L';}).length;
  var cards=wt.querySelectorAll('.stat-card .wr-v');
  F(cards[0].innerText.trim()===w+'-'+l,'record card '+cards[0].innerText+' vs game log '+w+'-'+l);
@@ -17,6 +17,21 @@ try{
  F(Math.abs(avg-parseFloat(cards[3].innerText))<0.051,'avg margin card '+cards[3].innerText+' vs game log '+avg.toFixed(2));
  F(wt.querySelectorAll('.wr-keep .wr-item').length>0 && wt.querySelectorAll('.wr-fix .wr-item').length>0,'keep/clean-up list empty');
  wt.querySelectorAll('.wr-item').forEach(function(it){F(it.querySelector('.wr-src').innerText.length>5,'verdict without a source: '+it.innerText.slice(0,40));});
+ // charts drew, and agree with the box scores
+ ['wr-mom','wr-lead','wr-min','wr-scatter'].forEach(function(id){F(document.querySelector('#'+id+' svg'),'chart did not draw: '+id);});
+ var WD=JSON.parse(document.getElementById('wr-data').textContent);
+ WD.games.forEach(function(g){var last=g.s[g.s.length-1];F(last[1]===g.us&&last[2]===g.them,'play-by-play final '+last[1]+'-'+last[2]+' vs '+g.us+'-'+g.them+' '+g.opp);
+   if(g.m){var a=g.m[0].reduce(function(x,y){return x+y;},0),b=g.m[1].reduce(function(x,y){return x+y;},0);F(a===g.us&&b===g.them,'minute bins '+a+'-'+b+' vs '+g.us+'-'+g.them+' '+g.opp);}});
+ var reg=WD.games.filter(function(g){return !g.ex&&g.m;}), net=0; reg.forEach(function(g){net+=g.us-g.them;});
+ F(Math.abs(net/reg.length-avg)<0.051,'minute chart games average '+(net/reg.length).toFixed(2)+' vs margin card '+avg.toFixed(2));
+ F(document.querySelectorAll('#wr-scatter circle').length===WD.scatter.length+2,'scatter dot count');
+ F(wt.querySelectorAll('#wr-heat tr.wr-hrow').length===rows.length && rows.length===reg.length,'heatmap rows '+rows.length+' vs games '+reg.length);
+ // heatmap colour direction: on defense a lower opponent eFG% must never be bluer than a higher one
+ var de=[].slice.call(wt.querySelectorAll('#wr-heat tr.wr-hrow td.wr-g-def[data-v]')).filter(function(td,i){return td.cellIndex===5;});
+ de.forEach(function(a){de.forEach(function(b){var za=+a.getAttribute('data-z'),zb=+b.getAttribute('data-z'),va=+a.getAttribute('data-v'),vb=+b.getAttribute('data-v');
+   if(va<vb) F(za>=zb,'defense eFG colour direction: '+va+' scored '+za+' vs '+vb+' scored '+zb);});});
+ var gsel=document.getElementById('wr-game'); gsel.value=WD.games[0].id; gsel.dispatchEvent(new Event('change'));
+ F(document.getElementById('wr-game-facts').innerText.indexOf(WD.games[0].opp)>=0,'game picker did not redraw');
  showTab('overview',document.querySelectorAll('.nav-btn')[1]);
  F(qb.style.display!=='none','conference bar hidden on Overview');
  showTab('waterloo',document.getElementById('wr-nav'));

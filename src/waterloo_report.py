@@ -27,6 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'src'))
 from config import DEFAULT_SEASON  # noqa: E402
+import pbp  # noqa: E402
 
 SEASON = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_SEASON
 DATA = ROOT / 'data' / SEASON
@@ -324,6 +325,43 @@ def build():
     keep.sort(key=lambda x: -x['w'])
     fix.sort(key=lambda x: -x['w'])
 
+    # play-by-play: running score per game (validated against the line score in pbp.py)
+    PBP = pbp.all_games(SEASON.replace('-20', '-'), SEASON)
+    pbp_bad = [g for g in ATH['games'] if g['id'] in PBP and PBP[g['id']]['problems']]
+    for g in pbp_bad:
+        print(f'  play-by-play skipped for {g["date"]} {g["opp"]}: {PBP[g["id"]]["problems"]}')
+    PBP = {k: v for k, v in PBP.items() if not v['problems']}
+
+    def per_minute(r):
+        u, th = [0] * 40, [0] * 40
+        prev = (0, 0)
+        for t, a, b in r['scores'][1:]:
+            m = min(39, max(0, (t - 1) // 60)) if t > 0 else 0   # a basket at 10:00 elapsed belongs to minute 10
+            if t <= 2400:
+                u[m] += a - prev[0]; th[m] += b - prev[1]
+            prev = (a, b)
+        return u, th
+    MIN = {g['id']: per_minute(PBP[g['id']]) for g in G if g['id'] in PBP}
+    mg = [g for g in G if g['id'] in MIN]
+    net_min = [sum(MIN[g['id']][0][m] - MIN[g['id']][1][m] for g in mg) / len(mg) for m in range(40)] if mg else []
+    # worst / best 3-minute stretch, for the verdicts
+    if net_min:
+        win3 = [(sum(net_min[m:m + 3]), m) for m in range(38)]
+        lo, hi = min(win3), max(win3)
+        clock = lambda m: f"Q{m // 10 + 1} {10 - m % 10}:00"
+        span = lambda m: (f"{clock(m)} to {(clock(m + 3)[3:] if (m + 3) % 10 else f'end of Q{m // 10 + 1}')}"
+                          if (m + 3) // 10 == m // 10 or (m + 3) % 10 == 0 else f"{clock(m)} to {clock(m + 3)}")
+        if lo[0] <= -1.0:
+            add(fix, 'Worst stretch of the game',
+                f"{span(lo[1])}: outscored by {-lo[0]:.1f} per game over those 3 minutes "
+                f"(minutes {lo[1] + 1}-{lo[1] + 3} of 40).", f'Play-by-play · {len(mg)} games', -lo[0])
+        if hi[0] >= 1.5:
+            add(keep, 'Best stretch of the game',
+                f"{span(hi[1])}: +{hi[0]:.1f} per game over those 3 minutes "
+                f"(minutes {hi[1] + 1}-{hi[1] + 3} of 40).", f'Play-by-play · {len(mg)} games', hi[0])
+        keep.sort(key=lambda x: -x['w'])
+        fix.sort(key=lambda x: -x['w'])
+
     # wins vs losses: biggest gaps
     WL = [('Waterloo eFG%', 'efg', 'us', True), ('Opponent eFG%', 'efg', 'them', False),
           ('Waterloo TOV%', 'tov', 'us', False), ('Opponent TOV%', 'tov', 'them', True),
@@ -386,60 +424,170 @@ def render(R):
       <div class="card wr-fix"><div class="card-hdr"><span class="wr-icon">!</span> Clean up</div><div class="card-body">{items(R["fix"], "fix")}</div></div>
     </div>''')
 
-    # four factors
-    f = lambda x: '&ndash;' if x is None else f'{x:.1f}'
-    rows = [('eFG%', 'efg', True, 2, True), ('Turnover %', 'tov', False, 2, False), ('Off. rebound %', 'orb', True, 3, False),
-            ('FT attempts per FGA', 'ftr', True, 3, True), ('3P%', 'p3', True, 3, True), ('2P%', 'p2', True, 2, True),
-            ('3PA share of shots', 'tpar', None, 0, True), ('FT%', 'ft', True, 3, True)]
-    tr = []
-    for label, k, hib, th, has_lg in rows:
-        L = lg[k] if (lg and has_lg) else None
-        mine = us[k] if k in ('tov', 'orb') else us_all[k]   # head-to-head rates: same games as the opponent column
-        o_edge = edge(mine, L if L is not None else them[k], hib, th) if hib is not None else ''
-        d_edge = edge(them[k], L if L is not None else us[k], not hib, th) if hib is not None and k != 'ft' else ''
-        tr.append(f'<tr><td>{label}</td><td class="num">{f(mine)} {o_edge}</td>'
-                  f'<td class="num">{f(them[k])} {d_edge}</td><td class="num wr-muted">{f(L)}</td></tr>')
-    note = ''
-    if R['bad']:
-        note = (f'<div class="wr-foot">Waterloo shooting uses all {len(G)} games. Turnover and rebound rates, and the '
-                f'opponent column, leave out '
-                + ', '.join(f'{mdy(g["date"])} {e(g["opp"])}' for g in R['bad'])
-                + '. The official sheets for those opponents don\'t add up (their shooting doesn\'t match their points), '
-                  'so those games are dropped from the head-to-head numbers.</div>')
-    h.append(f'''<div class="section-hdr">The four factors</div>
-      <div class="card"><div class="card-body" style="overflow-x:auto"><table class="wr-tbl">
-      <thead><tr><th></th><th class="num">Waterloo offense</th><th class="num">Opponents (Waterloo defense)</th><th class="num">U SPORTS avg</th></tr></thead>
-      <tbody>{"".join(tr)}</tbody></table>
-      <div class="wr-foot">"better/worse" compares with the U SPORTS average (Synergy, to {R["syn_date"]}); for turnovers and
-      rebounding, which Synergy counts differently, Waterloo is compared with its own opponents. Defense column: lower opponent
-      shooting is better. Possessions = FGA &minus; OREB + TOV + 0.44&times;FTA.</div>{note}</div></div>''')
+    # ---- momentum + minute-by-minute (play-by-play) -------------------------------
+    NICK = r'\s+(Golden Hawks|Varsity Blues|Gee-Gees|Thunderwolves|Thunderbirds|Pronghorns|Panthers|Cougars|Gaels|' \
+           r'Lancers|Ravens|Gryphons|Lions|Bold|Mustangs|Marauders|Badgers|Lakers|Voyageurs|Paladins|Rams|Warriors)$'
+    short = lambda n: {'Western University': 'Western', 'TMU Bold': 'TMU', 'UPEI Panthers': 'UPEI'}.get(
+        n, re.sub(NICK, '', n))
+    games_js = []
+    for g in ATH['games']:
+        if g['id'] not in R['PBP']:
+            continue
+        r = R['PBP'][g['id']]
+        games_js.append({'id': g['id'], 'date': mdy(g['date']), 'opp': short(g['opp']), 'ha': g['ha'], 'wl': g['wl'],
+                         'us': g['us'], 'them': g['them'], 'ex': g['exhibition'], 'conf': g['conference'],
+                         'len': r['length'], 's': [list(x) for x in r['scores']],
+                         'm': R['MIN'].get(g['id'])})
+    opts = ''.join(f'<option value="{x["id"]}">{x["date"]} {e(x["ha"])} {e(x["opp"])} &middot; {x["wl"]} {x["us"]}-{x["them"]}'
+                   f'{" (exhibition)" if x["ex"] else ""}</option>' for x in reversed(games_js))
+    h.append(f'''<div class="section-hdr">Game flow <span class="wr-hdr-note">who had the momentum, minute by minute</span></div>
+      <div class="card"><div class="card-body">
+        <div class="wr-toolbar"><select id="wr-game" aria-label="Game">{opts}</select>
+          <div class="wr-legend"><span><i style="background:var(--wr-us)"></i>Waterloo run</span><span><i style="background:var(--wr-them)"></i><b id="wr-opp-name">Opponent</b> run</span></div></div>
+        <div id="wr-mom" class="wr-chart"></div>
+        <div class="wr-sub" style="margin-top:6px">Score margin</div>
+        <div id="wr-lead" class="wr-chart"></div>
+        <div id="wr-game-facts" class="wr-facts"></div>
+        <div class="wr-foot">Momentum = points scored minus points allowed, with each basket fading by half every 60 seconds, so the
+        line shows who is on a run right now. From the official play-by-play; every game's running score matches the line score
+        at each quarter break. Click a row in the four-factors table to open that game.</div>
+      </div></div>''')
+    h.append(f'''<div class="section-hdr">When Waterloo wins the game <span class="wr-hdr-note">average margin in each of the 40 minutes</span></div>
+      <div class="card"><div class="card-body">
+        <div class="wr-toolbar"><div class="toggle-group" id="wr-min-filter">
+          <button class="toggle-btn active" data-f="all">All games</button><button class="toggle-btn" data-f="W">Wins</button>
+          <button class="toggle-btn" data-f="L">Losses</button><button class="toggle-btn" data-f="conf">OUA only</button></div>
+          <span id="wr-min-n" class="wr-muted" style="font-size:11px"></span></div>
+        <div id="wr-min" class="wr-chart"></div>
+        <div class="wr-foot">Each bar: Waterloo's points minus the opponent's in that minute, averaged over the games selected.
+        Gold = Waterloo outscores the opponent in that minute, blue = the opponent does. Regular season only.</div>
+      </div></div>''')
 
-    # wins vs losses
+    # ---- four factors by game: heatmap + scatter ------------------------------------
+    COLS = [  # group, label, key, side, higher-is-good
+        ('off', 'eFG%', 'efg', 'us', True), ('off', 'ORB%', 'orb', 'us', True), ('off', 'FTR', 'ftr', 'us', True),
+        ('off', 'TOV%', 'tov', 'us', False),
+        ('def', 'eFG%', 'efg', 'them', False), ('def', 'ORB%', 'orb', 'them', False), ('def', 'FTR', 'ftr', 'them', False),
+        ('def', 'TOV%', 'tov', 'them', True),
+        ('net', 'eFG%', 'efg', 'net', True), ('net', 'ORB%', 'orb', 'net', True), ('net', 'FTR', 'ftr', 'net', True),
+        ('net', 'TOV%', 'tov', 'net', True)]
+
+    def cell_val(g, k, side):
+        if side == 'us' and (k != 'orb' or g.get('opp_box_ok', True)):
+            return factors([g], 'us')[k]
+        if not g.get('opp_box_ok', True):
+            return None
+        if side == 'them':
+            return factors([g], 'them')[k]
+        u, t = factors([g], 'us')[k], factors([g], 'them')[k]
+        return t - u if k == 'tov' else u - t                       # net, signed so + is good for Waterloo
+    vals = {g['id']: [cell_val(g, k, side) for _, _, k, side, _ in COLS] for g in G}
+    stats = []
+    for i, c in enumerate(COLS):
+        xs = [vals[g['id']][i] for g in G if vals[g['id']][i] is not None]
+        mu = sum(xs) / len(xs)
+        sd = (sum((x - mu) ** 2 for x in xs) / max(1, len(xs) - 1)) ** .5 or 1
+        stats.append((mu, sd))
+
+    def heat(z):
+        if z is None:
+            return 'wr-h-na'
+        b = -3 if z < -1.25 else -2 if z < -.75 else -1 if z < -.25 else 0 if z <= .25 else 1 if z <= .75 else 2 if z <= 1.25 else 3
+        return 'wr-h0' if b == 0 else f'wr-h{"p" if b > 0 else "m"}{abs(b)}'
+    body = []
+    for g in reversed(G):
+        tds = []
+        for i, (grp, lab, k, side, hib) in enumerate(COLS):
+            v = vals[g['id']][i]
+            if v is None:
+                tds.append(f'<td class="wr-hc wr-h-na wr-g-{grp}" data-tip="Opponent sheet doesn\'t add up for this game">&ndash;</td>')
+                continue
+            mu, sd = stats[i]
+            z = (v - mu) / sd * (1 if hib else -1)
+            vs = f'{v:+.1f}' if side == 'net' else f'{v:.1f}'
+            tip = (f'{mdy(g["date"])} vs {short(g["opp"])} · {dict(off="Waterloo offense", **{"def": "Opponent (Waterloo defense)"}, net="Net")[grp]} '
+                   f'{lab}: {vs} (Waterloo season avg {mu:+.1f})' if side == 'net' else
+                   f'{mdy(g["date"])} vs {short(g["opp"])} · {"Waterloo" if side == "us" else "Opponent"} {lab}: {vs} '
+                   f'(Waterloo-game avg {mu:.1f}); {abs(z):.1f} SD {"better" if z >= 0 else "worse"} for Waterloo')
+            tds.append(f'<td class="wr-hc {heat(z)} wr-g-{grp}" data-v="{vs}" data-z="{z:+.1f}" data-tip="{e(tip)}">{vs}</td>')
+        d = g['us'] - g['them']
+        body.append(f'''<tr data-game="{g["id"]}" data-wl="{g["wl"]}" data-score="{g["us"]}-{g["them"]}" class="wr-hrow">
+          <td class="wr-hteam"><span class="wr-chip wr-{g["wl"].lower()}">{g["wl"]}</span> {mdy(g["date"])} {e(g["ha"])} {e(short(g["opp"]))}{"" if g["conference"] else '<span class="wr-muted"> &middot; nc</span>'}</td>
+          {"".join(tds)}<td class="num wr-res">{g["us"]}-{g["them"]} <span class="wr-muted">({d:+d})</span></td></tr>''')
+    # season + league rows (uncoloured)
+    fs = lambda x, net=False: '&ndash;' if x is None else (f'{x:+.1f}' if net else f'{x:.1f}')
+    season_cells, lg_cells = [], []
+    for grp, lab, k, side, hib in COLS:
+        if side == 'us':
+            v = us_all[k] if k != 'orb' else us[k]
+        elif side == 'them':
+            v = them[k]
+        else:
+            v = (them[k] - us[k]) if k == 'tov' else (us[k] - them[k])
+        season_cells.append(f'<td class="wr-hc wr-g-{grp}">{fs(v, side == "net")}</td>')
+        L = lg.get(k) if (lg and k in ('efg', 'ftr') and side != 'net') else None
+        lg_cells.append(f'<td class="wr-hc wr-muted wr-g-{grp}">{fs(L)}</td>')
+    body.append(f'<tr class="wr-hsum"><td class="wr-hteam">Season</td>{"".join(season_cells)}<td class="num wr-res">{wins}-{len(G) - wins}</td></tr>')
+    body.append(f'<tr class="wr-hsum"><td class="wr-hteam wr-muted">U SPORTS avg</td>{"".join(lg_cells)}<td></td></tr>')
+    grp_hdr = ''.join(f'<th colspan="4" class="wr-g-{g}">{t}</th>' for g, t in
+                      (('off', 'Waterloo offense'), ('def', 'Waterloo defense <span class="wr-hdr-note">(opponent\'s numbers)</span>'), ('net', 'Net')))
+    col_hdr = ''.join(f'<th class="wr-hc wr-g-{grp}">{lab}</th>' for grp, lab, *_ in COLS)
+    legend = ''.join(f'<i class="wr-h{b}"></i>' for b in ('m3', 'm2', 'm1', '0', 'p1', 'p2', 'p3'))
+    bad_note = (f' Blank cells: the official sheets for {", ".join(short(g["opp"]) for g in R["bad"])} don\'t add up.'
+                if R['bad'] else '')
+
+    # scatter: extra possessions vs shooting, per game
+    pts = []
+    for g in G:
+        if not g.get('opp_box_ok', True):
+            continue
+        u, t = g['team']['us'], g['team']['them']
+        x = (u['oreb'] + t['tov']) - (t['oreb'] + u['tov'])
+        y = factors([g], 'us')['efg'] - factors([g], 'them')['efg']
+        pts.append({'x': x, 'y': y, 'wl': g['wl'], 'lab': short(g['opp']), 'id': g['id'],
+                    'tip': f'{mdy(g["date"])} {g["ha"]} {short(g["opp"])}: {g["wl"]} {g["us"]}-{g["them"]} · '
+                           f'{x:+d} extra possessions · eFG% {y:+.1f}'})
+    quad = lambda cond: (sum(1 for p in pts if cond(p) and p['wl'] == 'W'), sum(1 for p in pts if cond(p) and p['wl'] == 'L'))
+    more, fewer = quad(lambda p: p['x'] > 0), quad(lambda p: p['x'] <= 0)
+    better, worse = quad(lambda p: p['y'] > 0), quad(lambda p: p['y'] <= 0)
+    h.append(f'''<div class="section-hdr">Four factors, game by game</div>
+      <div class="card"><div class="card-body">
+        <div class="wr-toolbar"><div class="toggle-group" id="wr-ff-group">
+          <button class="toggle-btn active" data-g="all">All</button><button class="toggle-btn" data-g="off">Offense</button>
+          <button class="toggle-btn" data-g="def">Defense</button><button class="toggle-btn" data-g="net">Net</button></div>
+          <div class="toggle-group" id="wr-ff-mode"><button class="toggle-btn active" data-m="v">Values</button><button class="toggle-btn" data-m="z">vs Waterloo avg</button></div></div>
+        <div class="wr-ff-wrap">
+          <div style="overflow-x:auto;min-width:0"><table class="wr-heat" id="wr-heat"><thead>
+            <tr class="wr-grp"><th></th>{grp_hdr}<th></th></tr>
+            <tr><th class="wr-hteam">Game</th>{col_hdr}<th class="num">Result</th></tr></thead>
+            <tbody>{"".join(body)}</tbody></table>
+            <div class="wr-heat-legend">Worse {legend} Better <span class="wr-muted">&nbsp;for Waterloo, against Waterloo's own average</span></div></div>
+          <div class="wr-scatter-box"><div class="wr-sub">Extra possessions vs shooting</div>
+            <div class="wr-scatter-note">Across: offensive rebounds plus turnovers forced, minus the same given up, i.e. how many more
+            shots Waterloo got. Up: Waterloo's eFG% minus the opponent's.</div>
+            <div id="wr-scatter" class="wr-chart"></div>
+            <div class="wr-lead" style="margin-top:6px">More possessions: <b>{more[0]}-{more[1]}</b> &middot; fewer: <b>{fewer[0]}-{fewer[1]}</b><br>
+            Out-shot the opponent: <b>{better[0]}-{better[1]}</b> &middot; out-shot by them: <b>{worse[0]}-{worse[1]}</b></div></div>
+        </div>
+        <div class="wr-foot">Colour = how far that game was from Waterloo's own average for the column, in standard deviations, signed
+        so gold is always good for Waterloo (on defense, low opponent shooting is gold). FTR = free-throw attempts per field-goal attempt.
+        Net = Waterloo minus opponent (turnovers: opponent minus Waterloo). Season row uses all games for Waterloo's own shooting.{bad_note}
+        Click a game to see its flow above.</div>
+      </div></div>''')
+
+    # wins vs losses + where the points come from
+    wl_html = ''
     if R['wl_rows']:
         top = sorted(R['wl_rows'], key=lambda r: -r['gap'])[:2]
         lead = ' and '.join(f'{r["label"]} ({r["w"]:.1f} in wins, {r["l"]:.1f} in losses)' for r in top)
         tr = ''.join(f'<tr{" class=wr-hl" if r in top else ""}><td>{r["label"]}</td><td class="num">{r["w"]:.1f}</td>'
                      f'<td class="num">{r["l"]:.1f}</td><td class="num">{r["l"] - r["w"]:+.1f}</td></tr>'
                      for r in R['wl_rows'])
-        h.append(f'''<div class="section-hdr">What separates wins from losses</div>
+        wl_html = f'''<div><div class="section-hdr">What separates wins from losses</div>
           <div class="card"><div class="card-body"><div class="wr-lead">Biggest gaps: {lead}.</div>
           <div style="overflow-x:auto"><table class="wr-tbl"><thead><tr><th></th><th class="num">Wins ({len(R["W"])})</th>
-          <th class="num">Losses ({len(R["L"])})</th><th class="num">Change in losses</th></tr></thead><tbody>{tr}</tbody></table></div>
-          <div class="wr-foot">Losses: {", ".join(f'{mdy(g["date"])} {e(g["opp"])} {g["us"]}-{g["them"]}' for g in G if g["wl"] == "L")}.</div>
-          </div></div>''')
-
-    # quarters + hidden points
-    mx = max(4, max(abs(q) for q in R['quarters'] + R['q_loss']))
-
-    def dbar(v, label, title):
-        w = 50 * abs(v) / mx
-        side = f'left:50%;width:{w:.1f}%' if v >= 0 else f'left:{50 - w:.1f}%;width:{w:.1f}%'
-        return (f'<div class="wr-row" title="{e(title)}"><div class="wr-lab">{label}</div><div class="wr-track">'
-                f'<div class="wr-mid"></div><div class="wr-bar" style="{side};background:{GOOD if v >= 0 else BAD}"></div>'
-                f'</div><div class="wr-val">{v:+.1f}</div></div>')
-    qh = ''.join(dbar(R['quarters'][i], R['qn'][i], f'{R["qn"][i]} quarter: average margin {R["quarters"][i]:+.1f} '
-                      f'(losses {R["q_loss"][i]:+.1f})') for i in range(4))
-    ql = ''.join(dbar(R['q_loss'][i], R['qn'][i], f'{R["qn"][i]} quarter in losses: {R["q_loss"][i]:+.1f}') for i in range(4))
+          <th class="num">Losses ({len(R["L"])})</th><th class="num">Change</th></tr></thead><tbody>{tr}</tbody></table></div>
+          </div></div></div>'''
     mrows = []
     for key, label in [('paint', 'Points in the paint'), ('fastbreak', 'Fast-break points'), ('second', 'Second-chance points'),
                        ('pts_off_to', 'Points off turnovers'), ('bench', 'Bench points')]:
@@ -447,33 +595,17 @@ def render(R):
         if m:
             d = m['us'] - m['them']
             col = 'wr-good' if d >= 1 else 'wr-bad' if d <= -1 else 'wr-even'
-            mrows.append(f'<tr><td>{label}{"" if m["n"] == len(G) else f" <span class=wr-muted>({m['n']} games recorded)</span>"}</td>'
+            mrows.append(f'<tr><td>{label}{"" if m["n"] == len(G) else f" <span class=wr-muted>({m['n']} games)</span>"}</td>'
                          f'<td class="num">{m["us"]:.1f}</td><td class="num">{m["them"]:.1f}</td>'
                          f'<td class="num"><span class="{col}">{d:+.1f}</span></td></tr>')
-    h.append(f'''<div class="grid2">
-      <div><div class="section-hdr">Margin by quarter</div><div class="card"><div class="card-body">
-        <div class="wr-sub">All {len(G)} games</div>{qh}<div class="wr-sub" style="margin-top:12px">Losses only</div>{ql}
-        <div class="wr-foot">Average points scored minus allowed in that quarter. Green = Waterloo outscored the opponent.</div></div></div></div>
+    h.append(f'''<div class="grid2">{wl_html}
       <div><div class="section-hdr">Where the points come from</div><div class="card"><div class="card-body" style="overflow-x:auto">
         <table class="wr-tbl"><thead><tr><th>Per game</th><th class="num">Waterloo</th><th class="num">Opp</th><th class="num">Diff</th></tr></thead>
         <tbody>{"".join(mrows)}</tbody></table>
-        <div class="wr-foot">From the official box scores. Some stat crews don't record fast-break points; those games are left out of that row.</div></div></div></div>
+        <div class="wr-foot">Official box scores. Some stat crews don't record fast-break points; those games are left out of that row.</div></div></div></div>
     </div>''')
-
-    # game log
-    mm = max(abs(g['us'] - g['them']) for g in G)
-    gl = []
-    for g in G:
-        d = g['us'] - g['them']
-        w = 50 * abs(d) / mm
-        side = f'left:50%;width:{w:.1f}%' if d >= 0 else f'left:{50 - w:.1f}%;width:{w:.1f}%'
-        opp = re.sub(r'\s+\S+$', '', g['opp']) if ' ' in g['opp'] else g['opp']
-        gl.append(f'''<div class="wr-row" title="{mdy(g["date"])} {e(g["ha"])} {e(g["opp"])}: {g["wl"]} {g["us"]}-{g["them"]}">
-          <div class="wr-lab wr-lab-wide">{mdy(g["date"])} {e(g["ha"])} {e(opp)}{"" if g["conference"] else " <span class=wr-muted>(non-conf)</span>"}</div>
-          <div class="wr-track"><div class="wr-mid"></div><div class="wr-bar" style="{side};background:{GOOD if d > 0 else BAD}"></div></div>
-          <div class="wr-val wr-val-wide">{g["wl"]} {g["us"]}-{g["them"]}</div></div>''')
-    h.append(f'''<div class="section-hdr">Game by game</div><div class="card"><div class="card-body">{"".join(gl)}
-      <div class="wr-foot">Bar = final margin. Exhibitions not shown.</div></div></div>''')
+    h.append('<script type="application/json" id="wr-data">' + json.dumps(
+        {'games': games_js, 'scatter': pts}, separators=(',', ':')).replace('</', '<\\/') + '</script>')
 
     # shot diet
     if R['zones']:
@@ -570,12 +702,216 @@ td .wr-good:only-child,td .wr-bad:only-child{font-size:inherit}
 .wr-sharebar span{position:absolute;left:6px;top:0;font-size:10.5px;line-height:14px;color:var(--ink);font-weight:600}
 .wr-hdr-note{font-weight:400;text-transform:none;color:var(--text3);font-size:10px;letter-spacing:0}
 @media(max-width:700px){.wr-lab-wide{width:120px}.wr-sharebar{width:80px}}
+#tab-waterloo{--wr-us:#c99a00;--wr-us-fill:rgba(255,209,0,.55);--wr-them:#3f6bb5;--wr-them-fill:rgba(63,107,181,.35)}
+.wr-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.wr-toolbar select{font:inherit;font-size:13px;padding:6px 10px;border:1px solid var(--border2);border-radius:6px;background:var(--bg2);color:var(--text);max-width:100%}
+.wr-legend{display:flex;gap:14px;font-size:12px;color:var(--text2)}
+.wr-legend i{display:inline-block;width:14px;height:4px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.wr-chart{position:relative;width:100%}
+.wr-chart svg{display:block;overflow:visible}
+.wr-chart text{font-family:var(--font)}
+.wr-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:12px}
+.wr-fact{background:var(--bg3);border-radius:6px;padding:8px 10px}
+.wr-fact b{display:block;font-size:15px;color:var(--text)}
+.wr-fact span{font-size:11px;color:var(--text2)}
+.wr-tip{position:fixed;z-index:9999;display:none;pointer-events:none;background:var(--ink);color:#fff;font-size:12px;line-height:1.45;
+  padding:7px 10px;border-radius:6px;max-width:300px;box-shadow:0 4px 14px rgba(0,0,0,.2)}
+.wr-tip b{color:var(--gold)}
+.wr-ff-wrap{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:20px;align-items:start}
+@media(max-width:1100px){.wr-ff-wrap{grid-template-columns:minmax(0,1fr)}}
+.wr-heat{border-collapse:separate;border-spacing:0;font-size:12.5px;width:100%}
+.wr-heat th{font-size:10.5px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--text2);padding:6px 6px;
+  background:var(--bg3);text-align:center;white-space:nowrap}
+.wr-heat tr.wr-grp th{border-bottom:1px solid var(--border)}
+.wr-heat td{padding:7px 6px;border-bottom:1px solid var(--bg2);white-space:nowrap}
+.wr-heat .wr-hc{text-align:center;font-variant-numeric:tabular-nums;min-width:46px}
+.wr-heat .wr-hteam{text-align:left;padding-right:10px}
+.wr-heat th.wr-g-def,.wr-heat td.wr-g-def:nth-child(6),.wr-heat th.wr-g-net,.wr-heat td.wr-g-net:nth-child(10){border-left:2px solid var(--bg2)}
+.wr-heat tr.wr-hrow{cursor:pointer}
+.wr-heat tr.wr-hrow:hover td.wr-hteam,.wr-heat tr.wr-sel td.wr-hteam{background:#fff3bf}
+.wr-heat tr.wr-hsum td{font-weight:700;background:var(--bg3);border-top:2px solid var(--border)}
+.wr-heat .wr-res{text-align:right;padding-left:10px}
+.wr-heat .wr-chip{width:18px;height:18px;line-height:18px;font-size:10px}
+.wr-hm3{background:#3f6bb5;color:#fff}.wr-hm2{background:#7f9fd6}.wr-hm1{background:#c9d6ef}.wr-h0{background:#f1f2f4}
+.wr-hp1{background:#fdeeb0}.wr-hp2{background:#f6d35a}.wr-hp3{background:#c99a00;color:#111}.wr-h-na{background:var(--bg3);color:var(--text3)}
+.wr-heat.only-off .wr-g-def,.wr-heat.only-off .wr-g-net,.wr-heat.only-def .wr-g-off,.wr-heat.only-def .wr-g-net,
+.wr-heat.only-net .wr-g-off,.wr-heat.only-net .wr-g-def{display:none}
+.wr-heat-legend{display:flex;align-items:center;gap:3px;font-size:11px;color:var(--text2);margin-top:8px;flex-wrap:wrap}
+.wr-heat-legend i{display:inline-block;width:22px;height:10px;border-radius:2px}
+.wr-heat-legend i:first-child{margin-left:6px}
+.wr-scatter-note{font-size:11.5px;color:var(--text2);line-height:1.45;margin-bottom:6px}
 </style>'''
 
-JS = '''<script id="wr-js">
-(function(){var bar=document.querySelector('.qual-bar');var _st=showTab;
-showTab=function(id,btn){_st(id,btn);if(bar)bar.style.display=(id==='waterloo')?'none':'';};
-if(bar)bar.style.display='none';})();
+JS = r'''<script id="wr-js">
+(function(){
+var bar=document.querySelector('.qual-bar'), _st=showTab;
+showTab=function(id,btn){_st(id,btn);if(bar)bar.style.display=(id==='waterloo')?'none':'';if(id==='waterloo')drawAll();};
+if(bar)bar.style.display='none';
+var D=JSON.parse(document.getElementById('wr-data').textContent), NS='http://www.w3.org/2000/svg';
+var GAMES={};D.games.forEach(function(g){GAMES[g.id]=g;});
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+function el(tag,a,parent){var n=document.createElementNS(NS,tag);for(var k in a)n.setAttribute(k,a[k]);if(parent)parent.appendChild(n);return n;}
+function txt(parent,x,y,s,a){var t=el('text',Object.assign({x:x,y:y,'font-size':11,fill:'var(--text2)'},a||{}),parent);t.textContent=s;return t;}
+// tooltip
+var tip=document.createElement('div');tip.className='wr-tip';document.body.appendChild(tip);
+function showTip(html,x,y){tip.innerHTML=html;tip.style.display='block';var w=tip.offsetWidth,h=tip.offsetHeight,L=x+14;
+  if(L+w>window.innerWidth-8)L=x-w-14;if(L<8)L=8;tip.style.left=L+'px';tip.style.top=(y-h-12<8?y+16:y-h-12)+'px';}
+function hideTip(){tip.style.display='none';}
+var wt=document.getElementById('tab-waterloo');
+wt.addEventListener('mousemove',function(ev){var t=ev.target.closest('[data-tip]');if(t)showTip(esc(t.getAttribute('data-tip')),ev.clientX,ev.clientY);});
+wt.addEventListener('mouseout',function(ev){if(ev.target.closest('[data-tip]'))hideTip();});
+function clock(t,len){var p=t<2400?Math.min(3,Math.floor(t/600)):4+Math.floor((t-2400)/300),st=p<4?p*600:2400+(p-4)*300,pl=p<4?600:300;
+  if(t>=st+pl&&t>0){}var left=Math.max(0,pl-(t-st));if(t===len){left=0;}
+  return (p<4?'Q'+(p+1):'OT'+(p-3))+' '+Math.floor(left/60)+':'+('0'+Math.round(left%60)).slice(-2);}
+function scoreAt(g,t){var u=0,h=0;for(var i=0;i<g.s.length&&g.s[i][0]<=t;i++){u=g.s[i][1];h=g.s[i][2];}return [u,h];}
+function periods(len){var p=[0,600,1200,1800,2400];for(var t=2700;t<=len;t+=300)p.push(t);return p;}
+
+// ---- momentum + lead ----
+var cur=null, mom=[];
+function momentum(g){var out=[],step=5;for(var t=0;t<=g.len;t+=step){var v=0,pu=0,ph=0;
+  for(var i=1;i<g.s.length&&g.s[i][0]<=t;i++){var d=(g.s[i][1]-g.s[i-1][1])-(g.s[i][2]-g.s[i-1][2]);v+=d*Math.pow(.5,(t-g.s[i][0])/60);}
+  out.push([t,v]);}return out;}
+function drawGame(id){
+  var g=GAMES[id];if(!g)return;cur=g;mom=momentum(g);
+  document.getElementById('wr-opp-name').textContent=g.opp;
+  var box=document.getElementById('wr-mom'),W=box.clientWidth||900,H=266,l=78,r=12,top=46,bot=44;box.innerHTML='';
+  var svg=el('svg',{width:W,height:H,role:'img','aria-label':'Momentum chart, Waterloo vs '+g.opp},box);
+  var x=function(t){return l+(t/g.len)*(W-l-r);},mid=top+(H-top-bot)/2,half=(H-top-bot)/2;
+  var ymax=Math.max(6,Math.max.apply(null,mom.map(function(p){return Math.abs(p[1]);})));
+  var y=function(v){return mid-v/ymax*half;};
+  var P=periods(g.len);
+  for(var i=1;i<P.length-1;i++)el('line',{x1:x(P[i]),x2:x(P[i]),y1:top-6,y2:H-bot,stroke:'var(--border2)','stroke-dasharray':'4 4'},svg);
+  for(i=0;i<P.length-1;i++)txt(svg,(x(P[i])+x(P[i+1]))/2,H-bot+16,i<4?'Q'+(i+1):'OT'+(i-3),{'text-anchor':'middle','font-size':12});
+  txt(svg,(x(0)+x(1200))/2,14,'FIRST HALF',{'text-anchor':'middle','font-weight':700,'letter-spacing':'2','font-size':11});
+  txt(svg,(x(1200)+x(2400))/2,14,'SECOND HALF',{'text-anchor':'middle','font-weight':700,'letter-spacing':'2','font-size':11});
+  txt(svg,l,top-14,'WATERLOO ON A RUN',{'font-weight':700,'letter-spacing':'1','font-size':10,fill:'var(--text3)'});
+  txt(svg,l-8,mid+4,'Even',{'text-anchor':'end','font-weight':600});
+  function area(sign){var d='M'+x(0)+','+mid;mom.forEach(function(p){var v=sign>0?Math.max(0,p[1]):Math.min(0,p[1]);d+='L'+x(p[0]).toFixed(1)+','+y(v).toFixed(1);});
+    return d+'L'+x(g.len)+','+mid+'Z';}
+  el('path',{d:area(1),fill:'var(--wr-us-fill)',stroke:'var(--wr-us)','stroke-width':2,'stroke-linejoin':'round'},svg);
+  el('path',{d:area(-1),fill:'var(--wr-them-fill)',stroke:'var(--wr-them)','stroke-width':2,'stroke-linejoin':'round'},svg);
+  el('line',{x1:l,x2:W-r,y1:mid,y2:mid,stroke:'var(--text3)','stroke-width':1},svg);
+  txt(svg,l,H-4,g.opp.toUpperCase()+' ON A RUN',{'font-weight':700,'letter-spacing':'1','font-size':10,fill:'var(--text3)'});
+  // lead chart
+  var lb=document.getElementById('wr-lead'),LH=120,lt=10,lbt=20;lb.innerHTML='';
+  var ls=el('svg',{width:W,height:LH,role:'img','aria-label':'Score margin through the game'},lb);
+  var mx=Math.max(5,Math.max.apply(null,g.s.map(function(s){return Math.abs(s[1]-s[2]);})));
+  var ly=function(v){return lt+(LH-lt-lbt)/2-v/mx*(LH-lt-lbt)/2;};
+  for(i=1;i<P.length-1;i++)el('line',{x1:x(P[i]),x2:x(P[i]),y1:lt,y2:LH-lbt,stroke:'var(--border2)','stroke-dasharray':'4 4'},ls);
+  var step='M'+x(0)+','+ly(0),prev=0;g.s.forEach(function(s,i){if(!i)return;step+='L'+x(s[0]).toFixed(1)+','+ly(prev)+'L'+x(s[0]).toFixed(1)+','+ly(s[1]-s[2]);prev=s[1]-s[2];});
+  step+='L'+x(g.len)+','+ly(prev);
+  var cid='wrclip'+id;var defs=el('defs',{},ls);
+  var c1=el('clipPath',{id:cid+'a'},defs);el('rect',{x:0,y:0,width:W,height:ly(0)},c1);
+  var c2=el('clipPath',{id:cid+'b'},defs);el('rect',{x:0,y:ly(0),width:W,height:LH},c2);
+  var fillp=step+'L'+x(g.len)+','+ly(0)+'Z';
+  el('path',{d:fillp,fill:'var(--wr-us-fill)','clip-path':'url(#'+cid+'a)'},ls);
+  el('path',{d:fillp,fill:'var(--wr-them-fill)','clip-path':'url(#'+cid+'b)'},ls);
+  el('path',{d:step,fill:'none',stroke:'var(--text)','stroke-width':1.5},ls);
+  el('line',{x1:l,x2:W-r,y1:ly(0),y2:ly(0),stroke:'var(--text3)'},ls);
+  var tk=mx>=15?10:5;for(var v=-Math.floor(mx/tk)*tk;v<=mx;v+=tk){if(!v)continue;txt(ls,l-8,ly(v)+4,(v>0?'+':'')+v,{'text-anchor':'end','font-size':10,fill:'var(--text3)'});}
+  txt(ls,l-8,ly(0)+4,'Tied',{'text-anchor':'end','font-weight':600});
+  txt(ls,l+4,lt+8,'Waterloo leads',{'font-size':10,fill:'var(--text3)'});txt(ls,l+4,LH-lbt-4,g.opp+' leads',{'font-size':10,fill:'var(--text3)'});
+  // crosshair on both
+  [[svg,H,top-6,H-bot],[ls,LH,lt,LH-lbt]].forEach(function(c){
+    var line=el('line',{x1:0,x2:0,y1:c[2],y2:c[3],stroke:'var(--text)','stroke-width':1,visibility:'hidden'},c[0]);c[0]._line=line;
+    var hit=el('rect',{x:l,y:0,width:W-l-r,height:c[1],fill:'transparent'},c[0]);
+    hit.addEventListener('mousemove',function(ev){var rc=c[0].getBoundingClientRect(),t=Math.max(0,Math.min(g.len,(ev.clientX-rc.left-l)/(W-l-r)*g.len));
+      t=Math.round(t/5)*5;var sc=scoreAt(g,t),w2=scoreAt(g,Math.max(0,t-120)),m=mom[Math.round(t/5)][1];
+      [svg,ls].forEach(function(s){s._line.setAttribute('x1',x(t));s._line.setAttribute('x2',x(t));s._line.setAttribute('visibility','visible');});
+      showTip('<b>'+clock(t,g.len)+'</b><br>Waterloo '+sc[0]+' &ndash; '+sc[1]+' '+esc(g.opp)+'<br>Last 2 min: Waterloo '+(sc[0]-w2[0])+', '+esc(g.opp)+' '+(sc[1]-w2[1])
+        +'<br>'+(Math.abs(m)<0.5?'Even':(m>0?'Waterloo':esc(g.opp))+' momentum'),ev.clientX,ev.clientY);});
+    hit.addEventListener('mouseleave',function(){hideTip();[svg,ls].forEach(function(s){s._line.setAttribute('visibility','hidden');});});
+  });
+  // facts
+  var maxU=0,tU=0,maxT=0,tT=0,lc=0,leader=0,runU=0,runT=0,bestU=[0],bestT=[0],cu=0,ct=0,lead={u:0,t:0,e:0},pt=0,pm=0;
+  g.s.forEach(function(s,i){var m=s[1]-s[2];
+    if(i){var du=s[1]-g.s[i-1][1],dt=s[2]-g.s[i-1][2];
+      if(du>0){if(ct>0){ct=0;runT=s[0];}if(!cu)runU=g.s[i-1][0];cu+=du;if(cu>bestU[0])bestU=[cu,runU,s[0]];}
+      if(dt>0){if(cu>0){cu=0;}if(!ct)runT=g.s[i-1][0];ct+=dt;if(ct>bestT[0])bestT=[ct,runT,s[0]];}
+      var dur=s[0]-pt;if(pm>0)lead.u+=dur;else if(pm<0)lead.t+=dur;else lead.e+=dur;}
+    if(m>maxU){maxU=m;tU=s[0];}if(-m>maxT){maxT=-m;tT=s[0];}
+    var sg=m>0?1:m<0?-1:0;if(sg&&leader&&sg!==leader)lc++;if(sg)leader=sg;pt=s[0];pm=m;});
+  var dur=g.len-pt;if(pm>0)lead.u+=dur;else if(pm<0)lead.t+=dur;else lead.e+=dur;
+  function fact(v,s){return '<div class="wr-fact"><b>'+v+'</b><span>'+s+'</span></div>';}
+  document.getElementById('wr-game-facts').innerHTML=
+    fact(g.wl+' '+g.us+'&ndash;'+g.them,g.date+' '+esc(g.ha)+' '+esc(g.opp)+(g.ex?' (exhibition)':''))+
+    fact(maxU?'+'+maxU:'never led','Largest Waterloo lead'+(maxU?' ('+clock(tU,g.len)+')':''))+
+    fact(maxT?'&minus;'+maxT:'never trailed','Largest deficit'+(maxT?' ('+clock(tT,g.len)+')':''))+
+    fact(bestU[0]+'&ndash;0','Best Waterloo run'+(bestU[0]?' (ended '+clock(bestU[2],g.len)+')':''))+
+    fact('0&ndash;'+bestT[0],'Best '+esc(g.opp)+' run'+(bestT[0]?' (ended '+clock(bestT[2],g.len)+')':''))+
+    fact(Math.round(100*lead.u/g.len)+'%','of the game with Waterloo ahead &middot; '+lc+' lead change'+(lc===1?'':'s'));
+  document.querySelectorAll('#wr-heat tr.wr-hrow').forEach(function(tr){tr.classList.toggle('wr-sel',tr.getAttribute('data-game')===id);});
+}
+var sel=document.getElementById('wr-game');sel.addEventListener('change',function(){drawGame(sel.value);});
+// ---- minute by minute ----
+var mf='all';
+function drawMinutes(){
+  var gs=D.games.filter(function(g){return !g.ex&&g.m&&(mf==='all'||(mf==='conf'?g.conf:g.wl===mf));});
+  document.getElementById('wr-min-n').textContent=gs.length+' game'+(gs.length===1?'':'s');
+  var box=document.getElementById('wr-min'),W=box.clientWidth||900,H=230,l=78,r=12,top=24,bot=40;box.innerHTML='';if(!gs.length)return;
+  var svg=el('svg',{width:W,height:H,role:'img','aria-label':'Average margin by minute'},box);
+  var u=[],t=[],n=[];for(var m=0;m<40;m++){var a=0,b=0;gs.forEach(function(g){a+=g.m[0][m];b+=g.m[1][m];});u.push(a/gs.length);t.push(b/gs.length);n.push((a-b)/gs.length);}
+  var ymax=Math.max(1.5,Math.max.apply(null,n.map(Math.abs))),mid=top+(H-top-bot)/2,half=(H-top-bot)/2,bw=(W-l-r)/40;
+  var y=function(v){return mid-v/ymax*half;};
+  for(var q=1;q<4;q++)el('line',{x1:l+q*10*bw,x2:l+q*10*bw,y1:top-10,y2:H-bot+4,stroke:'var(--border2)','stroke-dasharray':'4 4'},svg);
+  n.forEach(function(v,m){var h=Math.abs(y(v)-mid),yy=v>=0?y(v):mid;
+    el('rect',{x:l+m*bw+1,y:yy,width:Math.max(1,bw-2),height:Math.max(h,0.5),rx:Math.min(2,bw/4),fill:v>=0?'var(--wr-us)':'var(--wr-them)'},svg);
+    var hit=el('rect',{x:l+m*bw,y:top,width:bw,height:H-top-bot,fill:'transparent'},svg);
+    hit.addEventListener('mousemove',function(ev){var qq=Math.floor(m/10),s=10-m%10;
+      showTip('<b>Minute '+(m+1)+'</b> &middot; Q'+(qq+1)+' '+s+':00&ndash;'+(s-1)+':00<br>Waterloo '+u[m].toFixed(1)+', opponent '+t[m].toFixed(1)+' per game<br>Margin '+(v>=0?'+':'')+v.toFixed(2),ev.clientX,ev.clientY);});
+    hit.addEventListener('mouseleave',hideTip);});
+  el('line',{x1:l,x2:W-r,y1:mid,y2:mid,stroke:'var(--text3)'},svg);
+  txt(svg,l-8,mid+4,'Even',{'text-anchor':'end','font-weight':600});
+  txt(svg,l-8,y(ymax)+4,'+'+ymax.toFixed(1),{'text-anchor':'end','font-size':10,fill:'var(--text3)'});
+  txt(svg,l-8,y(-ymax)+4,'−'+ymax.toFixed(1),{'text-anchor':'end','font-size':10,fill:'var(--text3)'});
+  txt(svg,l+4,top-8,'WATERLOO OUTSCORES',{'font-weight':700,'letter-spacing':'1','font-size':10,fill:'var(--text3)'});
+  for(q=0;q<4;q++){var s=0;for(m=q*10;m<q*10+10;m++)s+=n[m];
+    txt(svg,l+(q*10+5)*bw,H-20,'Q'+(q+1),{'text-anchor':'middle','font-size':12});
+    txt(svg,l+(q*10+5)*bw,H-5,(s>=0?'+':'−')+Math.abs(s).toFixed(1)+' per game',{'text-anchor':'middle','font-size':11,'font-weight':700,fill:s>=0?'#8a6b00':'var(--wr-them)'});}
+}
+document.querySelectorAll('#wr-min-filter .toggle-btn').forEach(function(b){b.addEventListener('click',function(){
+  document.querySelectorAll('#wr-min-filter .toggle-btn').forEach(function(x){x.classList.remove('active');});b.classList.add('active');mf=b.getAttribute('data-f');drawMinutes();});});
+// ---- scatter ----
+function drawScatter(){
+  var box=document.getElementById('wr-scatter'),W=box.clientWidth||340,H=300,l=40,r=12,top=16,bot=34;box.innerHTML='';
+  var svg=el('svg',{width:W,height:H,role:'img','aria-label':'Extra possessions vs shooting by game'},box),P=D.scatter;
+  var xm=Math.max(5,Math.max.apply(null,P.map(function(p){return Math.abs(p.x);})))*1.15,ym=Math.max(5,Math.max.apply(null,P.map(function(p){return Math.abs(p.y);})))*1.15;
+  var x=function(v){return l+(v+xm)/(2*xm)*(W-l-r);},y=function(v){return top+(ym-v)/(2*ym)*(H-top-bot);};
+  el('line',{x1:x(0),x2:x(0),y1:top,y2:H-bot,stroke:'var(--border2)','stroke-dasharray':'4 4'},svg);
+  el('line',{x1:l,x2:W-r,y1:y(0),y2:y(0),stroke:'var(--border2)','stroke-dasharray':'4 4'},svg);
+  var tx=xm>15?10:5;for(var v=-Math.floor(xm/tx)*tx;v<=xm;v+=tx)txt(svg,x(v),H-bot+14,(v>0?'+':'')+v,{'text-anchor':'middle','font-size':10,fill:'var(--text3)'});
+  var ty=ym>25?20:10;for(v=-Math.floor(ym/ty)*ty;v<=ym;v+=ty)txt(svg,l-6,y(v)+3,(v>0?'+':'')+v,{'text-anchor':'end','font-size':10,fill:'var(--text3)'});
+  txt(svg,(l+W-r)/2,H-4,'Extra possessions per game',{'text-anchor':'middle','font-size':10.5,'font-weight':600});
+  txt(svg,W-r,top+8,'MORE SHOTS, BETTER SHOOTING',{'text-anchor':'end','font-size':9,'font-weight':700,fill:'var(--text3)'});
+  txt(svg,l+4,H-bot-6,'FEWER SHOTS, WORSE SHOOTING',{'font-size':9,'font-weight':700,fill:'var(--text3)'});
+  var placed=[];
+  P.forEach(function(p){var cx=x(p.x),cy=y(p.y),win=p.wl==='W';
+    var c=el('circle',{cx:cx,cy:cy,r:6,fill:win?'var(--green)':'var(--bg2)',stroke:win?'var(--bg2)':'var(--red)','stroke-width':win?2:2.5,style:'cursor:pointer'},svg);
+    c.addEventListener('mousemove',function(ev){showTip(esc(p.tip),ev.clientX,ev.clientY);});c.addEventListener('mouseleave',hideTip);
+    c.addEventListener('click',function(){pick(p.id);});
+    placed.push([cx-7,cy-7,cx+7,cy+7]);});
+  P.forEach(function(p){var cx=x(p.x),cy=y(p.y),w=p.lab.length*6.1,cand=[[cx+9,cy+4,'start'],[cx-9,cy+4,'end'],[cx,cy-10,'middle'],[cx,cy+17,'middle']];
+    for(var i=0;i<cand.length;i++){var c=cand[i],x0=c[2]==='start'?c[0]:c[2]==='end'?c[0]-w:c[0]-w/2,bb=[x0,c[1]-9,x0+w,c[1]+2];
+      if(bb[0]<l||bb[2]>W-r)continue;
+      if(!placed.some(function(q){return !(bb[2]<q[0]||bb[0]>q[2]||bb[3]<q[1]||bb[1]>q[3]);})){placed.push(bb);
+        txt(svg,c[0],c[1],p.lab,{'text-anchor':c[2],'font-size':10.5,fill:'var(--text)'});return;}}});
+  var lg=el('g',{},svg);el('circle',{cx:l+8,cy:top+4,r:5,fill:'var(--green)'},lg);txt(lg,l+16,top+8,'Win',{'font-size':10.5});
+  el('circle',{cx:l+50,cy:top+4,r:5,fill:'var(--bg2)',stroke:'var(--red)','stroke-width':2.5},lg);txt(lg,l+58,top+8,'Loss',{'font-size':10.5});
+}
+// ---- heatmap toggles + row click ----
+document.querySelectorAll('#wr-ff-group .toggle-btn').forEach(function(b){b.addEventListener('click',function(){
+  document.querySelectorAll('#wr-ff-group .toggle-btn').forEach(function(x){x.classList.remove('active');});b.classList.add('active');
+  var t=document.getElementById('wr-heat');t.classList.remove('only-off','only-def','only-net');var g=b.getAttribute('data-g');if(g!=='all')t.classList.add('only-'+g);});});
+document.querySelectorAll('#wr-ff-mode .toggle-btn').forEach(function(b){b.addEventListener('click',function(){
+  document.querySelectorAll('#wr-ff-mode .toggle-btn').forEach(function(x){x.classList.remove('active');});b.classList.add('active');
+  var m=b.getAttribute('data-m');document.querySelectorAll('#wr-heat td[data-v]').forEach(function(td){td.textContent=td.getAttribute(m==='z'?'data-z':'data-v');});});});
+function pick(id){sel.value=id;drawGame(id);document.getElementById('wr-game').scrollIntoView({behavior:'smooth',block:'center'});}
+document.querySelectorAll('#wr-heat tr.wr-hrow').forEach(function(tr){tr.addEventListener('click',function(){pick(tr.getAttribute('data-game'));});});
+function drawAll(){if(!wt.classList.contains('active'))return;drawGame(sel.value||D.games[D.games.length-1].id);drawMinutes();drawScatter();}
+window.WR_draw=drawAll;
+var rz;window.addEventListener('resize',function(){clearTimeout(rz);rz=setTimeout(drawAll,150);});
+drawAll();
+})();
 </script>'''
 
 
