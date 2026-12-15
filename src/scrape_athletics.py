@@ -80,7 +80,20 @@ def cells(row):
 
 
 # ---- roster -----------------------------------------------------------------
+def parse_heights(html):
+    """Name -> height in inches. Height is only in the card layout (first-name / last-name / height spans)."""
+    out = {}
+    for f, l, ht in re.findall(r'sidearm-roster-player-first-name[^>]*>([^<]+)<.*?sidearm-roster-player-last-name[^>]*>([^<]+)<'
+                               r'(?:(?!sidearm-roster-player-first-name).)*?sidearm-roster-player-height[^>]*>([^<]+)<',
+                               html, re.S):
+        m = re.match(r"(\d+)'\s*(\d+)", unescape(ht))
+        if m:
+            out[f'{unescape(f).strip()} {unescape(l).strip()}'] = 12 * int(m.group(1)) + int(m.group(2))
+    return out
+
+
 def parse_roster(html):
+    heights = parse_heights(html)
     out = []
     for li in re.findall(r'<li class="sidearm-roster-player"(.*?)</li>\s*(?=<li class="sidearm-roster-player"|</ul>)',
                          html, re.S):
@@ -97,6 +110,7 @@ def parse_roster(html):
             'year': field('sidearm-roster-player-custom1'),
             'hometown': field('sidearm-roster-player-hometown'),
             'major': field('sidearm-roster-player-major'),
+            'height_in': heights.get(re.sub(r'\s+', ' ', unescape(name.group(1))).strip() if name else ''),
             'photo_url': img.group(1).split('?')[0] if img else None,
         })
     return out

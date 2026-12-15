@@ -32,6 +32,13 @@ try{
    if(va<vb) F(za>=zb,'defense eFG colour direction: '+va+' scored '+za+' vs '+vb+' scored '+zb);});});
  var gsel=document.getElementById('wr-game'); gsel.value=WD.games[0].id; gsel.dispatchEvent(new Event('change'));
  F(document.getElementById('wr-game-facts').innerText.indexOf(WD.games[0].opp)>=0,'game picker did not redraw');
+ // archetypes: every fit recomputes from its own rules; matrix numbers match
+ var AD=JSON.parse(document.getElementById('wr-arch-data').textContent);
+ Object.keys(AD).forEach(function(k){var d=AD[k],t=0,w=0,cap=false;d.rules.forEach(function(r){t+=r.score*r.w;w+=r.w;if(r.req&&r.score<0.5)cap=true;F(r.score>=0&&r.score<=1,'rule score out of range '+k);});
+   var f=Math.round(100*t/w);if(cap)f=Math.min(f,49);F(Math.abs(f-d.fit)<=1,'fit '+k+' '+d.fit+' recomputes to '+f);
+   var lab=d.fit>=75?'strong':d.fit>=60?'fit':d.fit>=50?'partial':'';F(lab===d.label,'label '+k);
+   var td=document.querySelector('#wr-arch td[data-p="'+k.split('|')[0]+'"][data-a="'+k.split('|')[1]+'"]');F(td&&+td.innerText===d.fit,'matrix cell '+k);});
+ F(document.getElementById('wr-arch-detail').innerText.length>40,'archetype detail empty');
  showTab('overview',document.querySelectorAll('.nav-btn')[1]);
  F(qb.style.display!=='none','conference bar hidden on Overview');
  showTab('waterloo',document.getElementById('wr-nav'));

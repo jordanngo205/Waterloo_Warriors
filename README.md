@@ -16,6 +16,7 @@ python3 src/scrape_usports.py        # -> data/2026-2027/
 python3 src/build_dashboard.py       # -> docs/index.html (GitHub Pages)
 python3 src/waterloo_report.py       # adds the Waterloo Report tab (verdicts, game flow, four factors); run after the line above
 python3 src/pbp.py                   # optional: check every play-by-play against the line scores
+python3 src/archetypes.py            # optional: print every player's role fits (rules in the file)
 python3 tools/audit.py               # data consistency (0 failed = good)
 ./tools/check_dashboard.sh           # renders the page, checks every tab and label
 ```

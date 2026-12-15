@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'src'))
 from config import DEFAULT_SEASON  # noqa: E402
 import pbp  # noqa: E402
+import archetypes  # noqa: E402
 
 SEASON = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_SEASON
 DATA = ROOT / 'data' / SEASON
@@ -642,6 +643,79 @@ def render(R):
           <div class="wr-foot" style="margin:-8px 0 16px">Rank 1 = best on both sides (most points scored on offense, fewest allowed on defense).
           Green/red = at least 0.05 PPP better/worse than the U SPORTS average. Small samples (under ~30 possessions) swing a lot.</div>''')
 
+    # ---- player roles (archetypes) --------------------------------------------------
+    AB = archetypes.build(SEASON)
+    qual = [p for p in AB['players'] if p['qualified']]
+    if qual:
+        names = [a[0] for a in archetypes.ARCHETYPES]
+        hdr = ''.join(f'<th class="wr-ac" title="{e(n)}">{e(n)}{"&dagger;" if n in archetypes.LOW_CONFIDENCE else ""}</th>' for n in names)
+        rows_h = []
+        for p in qual:
+            roles = sorted([(n, f) for n, f in p['fits'].items() if f['fit'] >= 60], key=lambda kv: -kv[1]['fit'])
+            best_h = (' '.join(f'<span class="wr-arole wr-a-{f["label"]}">{e(n)}</span>' for n, f in roles)
+                      or '<span class="wr-muted">no clear role</span>')
+            cells = []
+            for n in names:
+                f = p['fits'][n]
+                if f['pos_excluded']:
+                    cells.append('<td class="wr-ac wr-a-x" data-tip="Not a position this archetype allows">&middot;</td>')
+                else:
+                    cells.append(f'<td class="wr-ac wr-a-{f["label"] or "none"}" data-p="{e(p["no"])}" data-a="{e(n)}">{f["fit"]}</td>')
+            ht = f'{p["height"] // 12}\'{p["height"] % 12}"' if p['height'] else ''
+            rows_h.append(f'<tr><td class="wr-aname">#{e(p["no"])} {e(p["name"])} <span class="wr-muted">{p["pos"]} {ht}</span></td>'
+                          f'<td>{best_h}</td>{"".join(cells)}</tr>')
+        unq = [p for p in AB['players'] if not p['qualified']]
+
+        def fmt_val(k, v):
+            if v is None:
+                return None
+            if k == 'height':
+                return f'{int(v) // 12}\'{int(v) % 12}"'
+            if k in ('ast_to', 'def_ppp'):
+                return f'{v:.2f}'
+            return f'{v:.1f}{"%" if archetypes.STAT[k][1] == "%" else ""}'
+        SRC = {'box': f'Box scores · {len(G)} games', 'shots': f'Synergy shots to {mdy(SHOTS_AT)}' if SHOTS_AT else 'Synergy shots',
+               'syn': f'Synergy to {R["syn_date"]}, vs {AB["pool"]} U SPORTS players', 'roster': 'Roster'}
+        detail = {}
+        for p in qual:
+            for n in names:
+                f = p['fits'][n]
+                if f['pos_excluded']:
+                    continue
+                rr = []
+                for r in f['rules']:
+                    lab, unit = archetypes.STAT[r['stat']][:2]
+                    op = '&ge;' if r['op'] == '>=' else '&le;'
+                    thr = (f'{r["v"]:.0f}th percentile' if r['kind'] == 'pct' else fmt_val(r['stat'], r['v']))
+                    val = fmt_val(r['stat'], r['value'])
+                    if r['kind'] == 'pct' and r['pctile'] is not None:
+                        val = f'{r["pctile"]:.0f}th pct ({val})'
+                    rr.append({'rule': f'{lab} {op} {thr}', 'val': val or 'no data', 'score': round(r['score'], 4),
+                               'req': r['req'], 'w': r['w'], 'src': SRC[archetypes.STAT[r['stat']][3]]})
+                detail[f'{p["no"]}|{n}'] = {'player': p['name'], 'arch': n, 'fit': f['fit'], 'label': f['label'],
+                                           'capped': f['capped'], 'low': n in archetypes.LOW_CONFIDENCE, 'rules': rr}
+        first = next((p for p in qual if max(f['fit'] for f in p['fits'].values()) >= 60), qual[0])
+        first_best = max(first['fits'].items(), key=lambda kv: kv[1]['fit'])[0]
+        h.append(f'''<div class="section-hdr">Player roles <span class="wr-hdr-note">archetype fit, 0-100</span></div>
+          <div class="card"><div class="card-body">
+            <div class="wr-lead">Each role is a short list of rules; a player's fit is the share of them she meets, with partial credit
+            when she's close. <b>Click any number</b> to see the rules behind it.</div>
+            <div style="overflow-x:auto"><table class="wr-arch" id="wr-arch"><thead><tr><th class="wr-aname">Player</th><th>Roles (60+)</th>{hdr}</tr></thead>
+            <tbody>{"".join(rows_h)}</tbody></table></div>
+            <div class="wr-heat-legend"><i class="wr-a-strong"></i> 75+ strong <i class="wr-a-fit" style="margin-left:10px"></i> 60+ fit
+              <i class="wr-a-partial" style="margin-left:10px"></i> 50+ partial <span class="wr-muted" style="margin-left:10px">&middot; = position not eligible</span></div>
+            <div id="wr-arch-detail" class="wr-arch-detail" data-default="{e(first["no"])}|{e(first_best)}"></div>
+            <div class="wr-foot">Same engine as the Canada player tracker: rule met = 1, short of it = partial credit falling to 0
+            (12 percentile points, or a set distance for raw values), missing data = 0.5. A required rule under 0.5 caps the fit at 49;
+            a position the role doesn't allow scores 0. Percentile rules use Synergy play types, which see the actual actions
+            (off-screen, post-up, pick-and-roll), compared with {AB["pool"]} U SPORTS players with 4+ games (Synergy data to {R["syn_date"]}).
+            Box-score rates (assist %, steal %, rebound %) exist only for Waterloo, so those rules use fixed thresholds.
+            Positions are the roster's Guard/Forward; big-player roles allow forwards.
+            &dagger; Low confidence: steals and a small Synergy defense sample are weak measures of perimeter defense.
+            Qualified: 6.5+ minutes per game, 5+ games{(". Not shown: " + ", ".join(p["name"] for p in unq)) if unq else ""}.</div>
+          </div></div>''')
+        h.append('<script type="application/json" id="wr-arch-data">' + json.dumps(detail, separators=(',', ':')).replace('</', '<\\/') + '</script>')
+
     # players
     team_ts = pct(sum(g['team']['us']['pts'] for g in G),
                   2 * sum(g['team']['us']['fga'] + .44 * g['team']['us']['fta'] for g in G))
@@ -740,6 +814,23 @@ td .wr-good:only-child,td .wr-bad:only-child{font-size:inherit}
 .wr-heat-legend i{display:inline-block;width:22px;height:10px;border-radius:2px}
 .wr-heat-legend i:first-child{margin-left:6px}
 .wr-scatter-note{font-size:11.5px;color:var(--text2);line-height:1.45;margin-bottom:6px}
+.wr-arch{border-collapse:separate;border-spacing:2px;font-size:12.5px;width:100%}
+.wr-arch th{font-size:10px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.3px;padding:4px 4px;vertical-align:bottom;text-align:left}
+.wr-arch th.wr-ac{text-align:center;white-space:normal;width:64px;line-height:1.2}
+.wr-arch td{padding:7px 6px;white-space:nowrap}
+.wr-arch td.wr-ac{text-align:center;border-radius:4px;font-variant-numeric:tabular-nums;cursor:pointer;font-weight:600}
+.wr-arch td.wr-ac:hover{outline:2px solid var(--ink)}
+.wr-arch td.wr-ac.wr-a-sel{outline:2px solid var(--ink)}
+.wr-a-strong{background:#c99a00;color:#111}.wr-a-fit{background:#f6d35a}.wr-a-partial{background:#fdeeb0}
+.wr-a-none{background:var(--bg3);color:var(--text3);font-weight:400!important}.wr-a-x{color:var(--text3);cursor:default!important}
+.wr-arole{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11.5px;font-weight:600}
+.wr-arch-detail{margin-top:14px;border:1px solid var(--border);border-radius:8px;padding:12px 14px;background:var(--bg3)}
+.wr-arch-detail h4{margin:0 0 8px;font-size:14px}
+.wr-arch-detail table{width:100%;border-collapse:collapse;font-size:12.5px}
+.wr-arch-detail td{padding:6px 8px;border-top:1px solid var(--border);vertical-align:middle}
+.wr-sbar{display:inline-block;width:70px;height:8px;background:var(--bg4);border-radius:4px;vertical-align:middle;margin-right:6px;overflow:hidden}
+.wr-sbar i{display:block;height:100%;background:var(--wr-us)}
+.wr-req{font-size:10px;font-weight:700;color:var(--ink);background:var(--gold);border-radius:3px;padding:1px 5px;margin-left:6px}
 </style>'''
 
 JS = r'''<script id="wr-js">
@@ -898,6 +989,19 @@ function drawScatter(){
   var lg=el('g',{},svg);el('circle',{cx:l+8,cy:top+4,r:5,fill:'var(--green)'},lg);txt(lg,l+16,top+8,'Win',{'font-size':10.5});
   el('circle',{cx:l+50,cy:top+4,r:5,fill:'var(--bg2)',stroke:'var(--red)','stroke-width':2.5},lg);txt(lg,l+58,top+8,'Loss',{'font-size':10.5});
 }
+// ---- archetype detail ----
+var AD=JSON.parse((document.getElementById('wr-arch-data')||{textContent:'{}'}).textContent);
+function showArch(key){var d=AD[key],box=document.getElementById('wr-arch-detail');if(!d||!box)return;
+  document.querySelectorAll('#wr-arch td.wr-ac').forEach(function(td){td.classList.toggle('wr-a-sel',td.getAttribute('data-p')+'|'+td.getAttribute('data-a')===key);});
+  var lab=d.label?d.label:(d.fit>=50?'partial':'not a fit');
+  var h='<h4>'+esc(d.player)+' &middot; '+esc(d.arch)+': '+d.fit+' <span class="wr-muted" style="font-weight:400">('+esc(lab)+(d.capped?', capped at 49: a required rule is missed':'')+')</span></h4>';
+  h+='<table><tbody>';d.rules.forEach(function(r){var mark=r.score>=1?'\u2713 met':r.score<=0?'\u2717 missed':'partial';
+    h+='<tr><td>'+r.rule+(r.req?'<span class="wr-req">required</span>':'')+(r.w<1?' <span class="wr-muted">(half weight)</span>':'')+'</td><td class="num">'+esc(r.val)+'</td>'
+      +'<td><span class="wr-sbar"><i style="width:'+Math.round(100*r.score)+'%"></i></span>'+mark+'</td><td class="wr-muted" style="font-size:11px">'+esc(r.src)+'</td></tr>';});
+  h+='</tbody></table>'+(d.low?'<div class="wr-foot">Low confidence: steals and a small Synergy defense sample are weak measures of perimeter defense.</div>':'');
+  box.innerHTML=h;}
+document.querySelectorAll('#wr-arch td.wr-ac[data-p]').forEach(function(td){td.addEventListener('click',function(){showArch(td.getAttribute('data-p')+'|'+td.getAttribute('data-a'));});});
+var adb=document.getElementById('wr-arch-detail');if(adb)showArch(adb.getAttribute('data-default'));
 // ---- heatmap toggles + row click ----
 document.querySelectorAll('#wr-ff-group .toggle-btn').forEach(function(b){b.addEventListener('click',function(){
   document.querySelectorAll('#wr-ff-group .toggle-btn').forEach(function(x){x.classList.remove('active');});b.classList.add('active');
